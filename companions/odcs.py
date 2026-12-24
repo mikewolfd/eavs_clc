@@ -144,17 +144,6 @@ class ODPSDomainProductSpec:
 
 ODPS_DOMAIN_PRODUCTS: Mapping[str, ODPSDomainProductSpec] = MappingProxyType(
     {
-        "eavs-analytical-marts": ODPSDomainProductSpec(
-            alias="eavs-analytical-marts",
-            product_id="urn:eavs-clc:product:analytical-marts",
-            name="Analytical Marts (Flagship Answers)",
-            domain="election-administration",
-            purpose=(
-                "Ready-to-query flagship analytical marts (mart_1-mart_9) joining EAVS with "
-                "federal, postal, legal, financial, and redistricting evidence at state, county, "
-                "sub-county VCU/town, and congressional-district grains."
-            ),
-        ),
         "eavs-core-administration": ODPSDomainProductSpec(
             alias="eavs-core-administration",
             product_id="urn:eavs-clc:product:core-administration",
@@ -5148,35 +5137,6 @@ _TABLE_COLUMN_DESCRIPTION_AND_UNIT: dict[tuple[str, str], tuple[str, str]] = {
         "(signed rate, raw unbounded; see residual_vote_rate_clean for [-0.05, 0.05] clean rate).",
         "signed rate (raw unbounded; see residual_vote_rate_clean)",
     ),
-    ("mart_6_governance_finance_shocks", "mohr_capital_total"): (
-        "County annual election administration capital expenditure from Mohr et al. (signed USD; "
-        "may be negative for prior-year credit adjustments, e.g. 2016|CA|06081 -$3,836).",
-        "USD (signed)",
-    ),
-    ("mart_6_governance_finance_shocks", "ctcl_grant_amount_usd"): (
-        "Legacy 2020 CTCL COVID-19 Response Grant amount in USD (Year=2020 only). "
-        "WARNING: 2020 IRS 990 CTCL government grants overlap with positive "
-        "ctcl_grant_amount_usd (> 0) and irs990_election_grants_usd - do NOT sum both columns.",
-        "USD",
-    ),
-    ("mart_3_list_maintenance_policy", "voter_churn_rate"): (
-        "Biennial county removal rate alias mirroring eavs_purge_rate_tot on EAVS National "
-        "a12 baseline rows (or observed voter-roll panel transition rate when Tier-C k >= 11 "
-        "voter-roll panels attach).",
-        "proportion [0, 1]",
-    ),
-    ("mart_6_governance_finance_shocks", "irs990_election_grants_usd"): (
-        "Verified local/county government election-office grant total from IRS 990 filings in "
-        "USD (county-name-first resolution overriding mailing/fiscal-agent ZIPs; excludes "
-        "501(c)/watchdog nonprofits). WARNING: overlaps with positive ctcl_grant_amount_usd in "
-        "2020 - do NOT sum both columns together.",
-        "USD",
-    ),
-    ("mart_7_equity_disability_tribal_litigation", "ecological_fallacy_guard_flag"): (
-        "True iff county-level self-reported voter race (svra_source / svra_black_share) is "
-        "absent on this row and demographic comparisons rely on ecological covariates (boolean).",
-        "boolean",
-    ),
     ("eavs_medsl_presidential", "residual_vote_count"): (
         "EAVS total ballots cast minus MEDSL presidential candidate votes (signed count; may be "
         "negative when MEDSL votes exceed reported EAVS turnout).",
@@ -5983,79 +5943,6 @@ _SENTINEL_KEY_COLUMNS: frozenset[str] = frozenset(
 )
 
 
-def _county_mart_repeated_source_grain(table_name: str, field_name: str) -> str | None:
-    """Return higher-level source grain for repeated non-additive columns on mart tables."""
-    if table_name == "mart_1_turnout_residual_votes":
-        if field_name in {"fvap_pevs_national_uocava_records", "fvap_pevs_series_count"}:
-            return "national_year"
-        return None
-    if table_name == "mart_5_tech_audits_certification":
-        if field_name in {
-            "eac_certified_systems_total",
-            "eac_vvsg_2_0_systems_total",
-            "eac_accredited_vstls_total",
-            "fedreg_eac_notice_count",
-        }:
-            return "national_year"
-        return None
-    if table_name == "mart_2_mail_rejection_lost_votes":
-        if field_name == "dropped_muni_voter_share" or field_name.startswith(
-            ("state_mail_", "state_cured_", "lif_")
-        ):
-            return "state_year"
-        return None
-    if table_name == "mart_3_list_maintenance_policy":
-        if field_name in {
-            "dropped_muni_voter_share",
-            "has_policy_survey",
-            "has_jansa_dori",
-            "state_nvra_removals_statewide",
-        } or field_name.startswith(
-            (
-                "state_confnotc_",
-                "eric_member_",
-                "covi_",
-                "sdi_",
-                "map_",
-                "jloffredo_",
-                "legiscan_",
-                "openstates_",
-                "lif_",
-                "jansa_",
-            )
-        ):
-            return "state_year"
-        return None
-    if table_name == "mart_4_polling_access_voter_exp":
-        if field_name == "dropped_muni_voter_share" or field_name.startswith(
-            ("state_dropbox_", "publici_state_", "spae_state_", "ces_state_")
-        ):
-            return "state_year"
-        return None
-    if table_name == "mart_6_governance_finance_shocks":
-        if field_name.startswith("evic_natl_tier_"):
-            return "national_size_tier_year"
-        if field_name in {
-            "dropped_muni_voter_share",
-            "fema_state_has_tribal_decl",
-        } or field_name.startswith(
-            ("hava_state_", "bpc_state_", "voteview_", "alarm_cd2020_", "state_cf_")
-        ):
-            return "state_year"
-        return None
-    if table_name == "mart_7_equity_disability_tribal_litigation":
-        if field_name in {
-            "dropped_muni_voter_share",
-            "is_self_reported_race_state",
-            "cps_hur_achen_raked_flag",
-        } or field_name.startswith(
-            ("cps_raked_", "state_vra_", "state_courtlistener_", "state_felony_disenfranchised_")
-        ):
-            return "state_year"
-        return None
-    return None
-
-
 def _infer_unit_scale(
     field_name: str,
     prop: Mapping[str, Any],
@@ -6193,20 +6080,6 @@ def _infer_property_description(
         return f"{base_desc} (unit/scale: {unit_scale})."
     human = field_name.replace("_", " ").strip()
     desc = f"{spec.table_name} column '{field_name}' ({human}; unit/scale: {unit_scale})."
-    if spec.table_name == "mart_4_polling_access_voter_exp" and field_name.startswith("lodes_"):
-        desc += (
-            " Static latest-vintage cross-sectional covariate (look-ahead when "
-            "lodes_od_year > Year)."
-        )
-    elif spec.table_name == "mart_7_equity_disability_tribal_litigation" and field_name.startswith(
-        "urban_ed_"
-    ):
-        desc += (
-            " Static latest-vintage cross-sectional covariate (look-ahead when "
-            "urban_ed_data_year > Year on 2020/2022 cycles)."
-        )
-    elif spec.table_name == "mart_3_list_maintenance_policy" and field_name.startswith("map_"):
-        desc += " Forward-looking map_score_year=2026 snapshot applied to Year >= 2024."
     return desc
 
 
@@ -6378,11 +6251,7 @@ def build_odcs_contract(
         prop["description"] = _infer_property_description(fld.name, prop, spec, cdef, unit_scale)
         cprops.append({"vendor": "ddk", "property": "unit_scale", "value": unit_scale})
         cprops.append({"vendor": "ddk", "property": "required_tier", "value": spec.tier})
-        repeated_grain = _county_mart_repeated_source_grain(spec.table_name, fld.name)
-        if repeated_grain is not None:
-            cprops.append({"vendor": "ddk", "property": "is_additive", "value": False})
-            cprops.append({"vendor": "ddk", "property": "source_grain", "value": repeated_grain})
-        elif _is_non_additive_unit_scale(unit_scale):
+        if _is_non_additive_unit_scale(unit_scale):
             cprops.append({"vendor": "ddk", "property": "is_additive", "value": False})
         prop["customProperties"] = cprops
         if fld.name in spec.column_constraints:
@@ -8709,252 +8578,6 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
     # =========================================================================
     # Tier A — L4 answers (9 Flagship Analytical Marts; ONLY role="application")
     # =========================================================================
-    "mart_1_turnout_residual_votes": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("turnout-benchmarks",),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_processed_state_rates"),
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_timeseries_sentinels"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("eavs_enriched_medsl_presidential", optional=True),
-            _ext_ref("UF Election Lab VEP Turnout Dataset", "third_party"),
-            _ext_ref("MIT Elections Performance Index (EPI)", "third_party"),
-            _ext_ref("FEC Federal Election Totals Summary", "publisher"),
-            _ext_ref("FVAP Post-Election Voting Survey (UOCAVA)", "publisher"),
-            _ext_ref("Sentencing Project Locked-Out Felon Estimates", "third_party"),
-        ),
-    ),
-    "mart_2_mail_rejection_lost_votes": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("mail-voting-usps",),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_timeseries_sentinels"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_dim_county_2022"),
-            _local_ref("eavs_dim_county_2020"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("policy_law_in_force_master_panel", optional=True),
-            _local_ref("state_admin_mail_lifecycle_funnel_7state", optional=True),
-            _local_ref("state_admin_mail_lifecycle_late_risk", optional=True),
-            _local_ref("state_admin_usps_rto_county_exposure_2026", optional=True),
-            _local_ref("state_admin_usps_spm_county_rollup", optional=True),
-            _ext_ref(
-                "State Admin Mail Return Details (CA/GA/ME/NC/NJ/NV/OH/OR/PA/UT/WA/WI)",
-                "publisher",
-            ),
-        ),
-    ),
-    "mart_3_list_maintenance_policy": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("voter-rolls-eric", "election-laws-litigation"),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_timeseries_sentinels"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_cleaned_policy_survey"),
-            _local_ref("eavs_dim_county_2022"),
-            _local_ref("eavs_dim_county_2020"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("policy_law_in_force_master_panel", optional=True),
-            _local_ref("state_admin_eric_exit_multistate_panel_2009_2026", optional=True),
-            _local_ref("state_admin_jansa_dori_2004_2024", optional=True),
-            _local_ref("sentinel_churn_anomaly_scores", optional=True),
-            _local_ref("sentinel_voter_churn_k11", optional=True),
-            _ext_ref("COVI Statutory Panel Values (covi_values_1996_2024.parquet)", "third_party"),
-            _ext_ref("State Monthly List Maintenance Reports (KY/TN/UT/WI)", "publisher"),
-            _ext_ref("LegiScan & OpenStates Election Legislation Feeds", "third_party"),
-            _ext_ref("MAP Scores & SDI 2.0 Policy Indicators", "third_party"),
-        ),
-    ),
-    "mart_4_polling_access_voter_exp": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("polling-access-waits",),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_timeseries_sentinels"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_dim_county_2022"),
-            _local_ref("eavs_dim_county_2020"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("eavs_external_usda_ers_rucc_2023", optional=True),
-            _local_ref("eavs_external_usda_ers_uic_2024", optional=True),
-            _local_ref("shocks_polls_chen_2016_county_wait_times", optional=True),
-            _local_ref("shocks_polls_county_polling_shock_features", optional=True),
-            _local_ref("shocks_polls_live_10_feeds_canary_snapshot", optional=True),
-            _local_ref("shocks_polls_nc_2020_2026_polling_places", optional=True),
-            _local_ref("shocks_polls_polling_wait_times_mrp_county", optional=True),
-            _local_ref("shocks_polls_tenex_hourly_checkins_2024_2026", optional=True),
-            _EXT_LODES8,
-            _EXT_NOAA_GHCN,
-            _ext_ref("CES & SPAE Survey Aggregates", "third_party"),
-            _ext_ref("Public Integrity Polling Places & FL/MD Drop-Box PDFs", "third_party"),
-        ),
-    ),
-    "mart_5_tech_audits_certification": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("voting-equipment-audits",),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_processed_state_rates"),
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_timeseries_sentinels"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("eavs_external_verified_voting_2024", optional=True),
-            _ext_ref(
-                "Verified Voting Audit Laws Panel (verified_voting_audit_laws.parquet)",
-                "third_party",
-            ),
-            _ext_ref("EAC VVSG Voting Systems & VSTL Testing Labs", "publisher"),
-            _ext_ref("Federal Register Voting-System Notices", "publisher"),
-            _ext_ref("State Post-Election RLA/Sample Audits (CO/GA/NC/NM/RI)", "publisher"),
-        ),
-    ),
-    "mart_6_governance_finance_shocks": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("election-finance-vendors",),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_dim_county_2022"),
-            _local_ref("eavs_dim_county_2020"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("eavs_external_openfema_disasters", optional=True),
-            _local_ref("eavs_external_usda_ers_rucc_2023", optional=True),
-            _local_ref("finance_alfin_county_units", optional=True),
-            _local_ref("finance_county_election_budgets_harmonized", optional=True),
-            _local_ref("finance_election_vendor_checkbooks", optional=True),
-            _local_ref("finance_irs_990_election_grants_2021_2025", optional=True),
-            _ext_ref(
-                "OpenFEMA Bulk Disaster Declarations (openfema_bulk_2004_2026.parquet)",
-                "publisher",
-            ),
-            _ext_ref("NOAA Storm Events & USAspending HAVA Grants", "publisher"),
-            _ext_ref("CA SCO, CO TRACER & NY Socrata Finance Disclosures", "publisher"),
-            _ext_ref("EVIC/BPC/Ferrer/Hall/ALARM/Voteview Research Panels", "third_party"),
-        ),
-    ),
-    "mart_7_equity_disability_tribal_litigation": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("election-laws-litigation", "geographic-reference"),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_timeseries_sentinels"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_dim_county_2022"),
-            _local_ref("eavs_dim_county_2020"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("eavs_external_vra_sec203", optional=True),
-            _local_ref("eavs_external_county_cvap_5yr", optional=True),
-            _ext_ref(
-                "Census ACS B18101/S1810, CPS Disability, PDB, AIANNH, BLS LAUS & CDC SVI",
-                "publisher",
-            ),
-            _ext_ref("State Voter Race/Language Panels (AL/FL/LA/NC/SC/TX/WA)", "publisher"),
-            _ext_ref(
-                "CourtListener, Sentencing Project & UMich VRA Research Panels", "third_party"
-            ),
-        ),
-    ),
-    "mart_8_cd_rollups_cvr_forensics": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("precincts-redistricting", "turnout-benchmarks"),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_bridge_county_2020_2022"),
-            _local_ref("eavs_dim_cd_118"),
-            _local_ref("eavs_dim_cd_119"),
-            _local_ref("eavs_dim_cd_120"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("eavs_dim_vcu_jurisdiction", optional=True),
-            _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26", optional=True),
-            _local_ref("crosswalks_precinct_crosswalk_2024", optional=True),
-            _local_ref("crosswalks_precinct_block_weights_2024", optional=True),
-            _local_ref("crosswalks_precinct_crosswalk_2024_qa", optional=True),
-            _local_ref("crosswalks_precinct_2024_expansion", optional=True),
-            _local_ref("crosswalks_precinct_2024_block_weights", optional=True),
-            _local_ref("crosswalks_precinct_2024_expansion_qa", optional=True),
-            _local_ref("crosswalks_precinct_canonical_crosswalk", optional=True),
-            _local_ref("crosswalks_precinct_block_weights_2020", optional=True),
-            _ext_ref("MCDC Geocorr CD Crosswalk & Block-VAP Weights", "third_party"),
-            _ext_ref(
-                "Cast Vote Record (CVR) Archives (AK/NV/GA/MN/NYC/WI/Kuriwaki)", "third_party"
-            ),
-        ),
-    ),
-    "mart_9_vcu_jurisdictions": DDKLayerEntry(
-        role="application",
-        origin="rule",
-        layer="answers",
-        product_alias="eavs-analytical-marts",
-        topics=("geographic-reference", "turnout-benchmarks"),
-        visibility="public",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_cleaned_geo_bridge"),
-            _local_ref("eavs_dim_state"),
-            _local_ref("eavs_dim_vcu_jurisdiction"),
-            _local_ref("eavs_dim_county_2022"),
-            _local_ref("eavs_dim_county_2020", optional=True),
-            _local_ref("eavs_external_verified_voting_2024", optional=True),
-            _local_ref("eavs_enriched_vv_dre_audit_2024_jurisdiction", optional=True),
-            _local_ref("eavs_external_vra_sec203", optional=True),
-            _local_ref("st_ma_sec_registration", optional=True),
-            _local_ref("st_ma_sec_turnout_mail", optional=True),
-            _local_ref("state_admin_wi_list_maintenance_muni", optional=True),
-            _local_ref("state_admin_ri_rla_sampled_batches", optional=True),
-            _local_ref("st_me_absentee_summary", optional=True),
-            _local_ref("shocks_polls_publici_polling_jurisdiction_panel", optional=True),
-            _local_ref("finance_mohr_general", optional=True),
-            _local_ref("finance_state_comptroller_elections", optional=True),
-            _local_ref("finance_irs_990_election_grants_2021_2025", optional=True),
-            _local_ref("crosswalks_precinct_2024_block_weights", optional=True),
-            _ext_ref(
-                "MIT MEDSL 2024 Official Precinct Presidential Returns "
-                "(medsl_2024_official_precinct)",
-                "third_party",
-            ),
-            _ext_ref(
-                "New York Times 2024 Precinct Presidential Results (nyt_2024_pres_precincts)",
-                "third_party",
-            ),
-        ),
-    ),
     # =========================================================================
     # Tier B — L3 linked (28 Public: 8 dims/bridges + 4 scorecards + 16 panels)
     # =========================================================================

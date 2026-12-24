@@ -532,7 +532,7 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
     assert CONCEPT_REGISTRY["uf-vep"].type_signature == ("integer", "i64", "Int64")
     assert CONCEPT_REGISTRY["race-schema-vintage"].pattern == r"^spd15_(1997|2024)$"
 
-    # 2. Verify registered specs include dimensions & marts and diagnostics list is well-typed
+    # 2. Verify registered specs include dimensions and diagnostics list is well-typed
     reg, skipped = discover_registered_dataset_specs_with_diagnostics()
     assert isinstance(skipped, list)
     for required_key in (
@@ -543,8 +543,6 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
         "dim_cd_119",
         "dim_cd_120",
         "bridge_county_2020_2022",
-        "mart_1_turnout_residual_votes",
-        "mart_8_cd_rollups_cvr_forensics",
     ):
         assert required_key in reg
 
@@ -927,22 +925,6 @@ def test_every_identifier_list_is_tested() -> None:
 @pytest.mark.parametrize(
     ("table", "columns", "target", "target_columns"),
     [
-        *(
-            (
-                f"mart_{name}",
-                ("Year", "State_Abbr"),
-                "mart_1_turnout_residual_votes",
-                ("Year", "State_Abbr"),
-            )
-            for name in (
-                "2_mail_rejection_lost_votes",
-                "3_list_maintenance_policy",
-                "4_polling_access_voter_exp",
-                "5_tech_audits_certification",
-                "6_governance_finance_shocks",
-                "7_equity_disability_tribal_litigation",
-            )
-        ),
         (
             "irs_990_election_grants_2021_2025",
             ("object_id",),
@@ -1004,18 +986,6 @@ def test_every_identifier_list_is_tested() -> None:
                     ("Year", "county_fips_2022", "mail_channel"),
                     "nc_mail_arrival_county_agg",
                 ),
-                ("mart_3_list_maintenance_policy", ("Year", "State_Abbr"), "policy_survey"),
-                ("mart_3_list_maintenance_policy", ("State_Abbr", "Year"), "jansa_dori_2004_2024"),
-                (
-                    "mart_4_polling_access_voter_exp",
-                    ("Year", "State_Abbr", "county_fips_2022"),
-                    "polling_wait_times_mrp_county",
-                ),
-                (
-                    "mart_4_polling_access_voter_exp",
-                    ("Year", "county_fips_2022"),
-                    "county_polling_shock_features",
-                ),
                 (
                     "polling_wait_times_mrp_county",
                     ("Year", "county_fips_2022"),
@@ -1056,30 +1026,6 @@ def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
             ("State_Abbr", "NC"),
         ),
         (
-            "mart_4_polling_access_voter_exp",
-            ("Year", "State_Abbr", "county_fips_2022"),
-            "polling_wait_times_mrp_county",
-            ("Year", 2024),
-        ),
-        (
-            "mart_4_polling_access_voter_exp",
-            ("Year", "county_fips_2022"),
-            "county_polling_shock_features",
-            ("Year", 2024),
-        ),
-        (
-            "mart_4_polling_access_voter_exp",
-            ("county_fips_2020",),
-            "chen_2016_county_wait_times",
-            ("has_chen_2016_wait_times", True),
-        ),
-        (
-            "mart_3_list_maintenance_policy",
-            ("State_Abbr", "Year"),
-            "jansa_dori_2004_2024",
-            ("has_jansa_dori", True),
-        ),
-        (
             "precinct_block_weights_2020",
             ("election_year", "precinct_id_canonical"),
             "precinct_canonical_crosswalk",
@@ -1108,27 +1054,6 @@ def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
             ("Year", "medsl_join_fips"),
             "medsl_countypres_clean",
             ("medsl_matched", True),
-        ),
-        ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_118", ("congress", 118)),
-        ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_119", ("congress", 119)),
-        ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_120", ("congress", 120)),
-        (
-            "mart_1_turnout_residual_votes",
-            ("Year", "State_Abbr"),
-            "state_rates",
-            ("has_state_rates", True),
-        ),
-        (
-            "mart_3_list_maintenance_policy",
-            ("Year", "State_Abbr"),
-            "policy_survey",
-            ("has_policy_survey", True),
-        ),
-        (
-            "mart_5_tech_audits_certification",
-            ("Year", "State_Abbr"),
-            "state_rates",
-            ("has_state_rates", True),
         ),
     ],
 )
@@ -1162,13 +1087,6 @@ def test_relationship_descriptions_and_unique_alternate_key_cardinalities() -> N
     specs = {
         s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
     }
-    (ps_rel,) = (
-        r
-        for r in specs["mart_3_list_maintenance_policy"].relationships
-        if r.to_dataset == "policy_survey"
-    )
-    assert "2008+" in ps_rel.description
-
     for src_tbl, tgt_tbl, tgt_cols in (
         ("vra_sec203", "dim_state", ("state_fips",)),
         ("irs_990_election_grants_2021_2025", "irs_990_funder_filings_summary", ("object_id",)),
@@ -1505,7 +1423,7 @@ def test_unique_alternate_keys_emit_identities_and_allow_many_to_one(tmp_path: P
     assert verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")["ok"] is True
 
 
-def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
+def test_links_within_a_table() -> None:
     # Self-FK infrastructure check (different source/target columns on same table)
     self_contract = {
         "schema": [
@@ -1540,28 +1458,6 @@ def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
     }
     assert verify_catalog_graph_topology({"nodes.odcs.json": self_contract}, self_project) == []
 
-    links = _emit_links(
-        tmp_path,
-        {
-            "enriched/dim_cd_118.parquet": {"cd_geoid_118": ["1201"]},
-            "enriched/dim_cd_119.parquet": {"cd_geoid_119": ["1201"]},
-            "enriched/dim_cd_120.parquet": {"cd_geoid_120": ["1201"]},
-            "processed/marts/mart_8_cd_rollups_cvr_forensics.parquet": {
-                "congress": [118, 119, 120],
-                "cd_geoid": ["1201"] * 3,
-                "State_Abbr": ["FL"] * 3,
-            },
-        },
-    )
-    mart = {k: r["source"]["when"] for k, r in links.items() if k.startswith("mart-8")}
-    assert mart == {
-        f"mart-8-cd-rollups-cvr-forensics-to-dim-cd-{n}-cd-geoid": {
-            "field": "congress",
-            "equals": n,
-        }
-        for n in (118, 119, 120)
-    }
-
 
 @pytest.mark.parametrize(
     ("tables", "message"),
@@ -1588,13 +1484,15 @@ def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
         ),
         pytest.param(
             {
-                "enriched/dim_cd_118.parquet": {"cd_geoid_118": ["1201"]},
-                "processed/marts/mart_8_cd_rollups_cvr_forensics.parquet": {
-                    "cd_geoid": ["1201"],
+                "external/companions/policy/verified_voting_audit_recount_laws.parquet": {
+                    "State_Abbr": ["FL"]
+                },
+                "external/companions/policy/law_in_force_master_panel.parquet": {
                     "State_Abbr": ["FL"],
+                    "election_date": ["2024-11-05"],
                 },
             },
-            "missing columns .*congress",
+            "missing columns .*has_(tpm_election|verified_voting)_row",
             id="the source lost the column of a condition",
         ),
     ],
@@ -1847,7 +1745,7 @@ def test_when_validation_is_unified_and_strict() -> None:
         build_odcs_contract(schema, bad_type_spec)
 
     # 2. build_odcs_contract rejects when_equals overlapping a unique source key (one_to_one),
-    # while permitting overlap on non-unique many_to_one source keys (like mart_4.Year == 2024).
+    # while permitting overlap on non-unique many_to_one source keys.
     bad_unique_overlap = DatasetSpec(
         dataset_id="when_unique_overlap",
         table_name="when_unique_overlap",
@@ -1974,7 +1872,6 @@ def test_blind_review_semantic_concept_and_scope_updates() -> None:
 
     for annual_tbl in (
         "eric_exit_multistate_panel_2009_2026",
-        "mart_8_cd_rollups_cvr_forensics",
         "mail_lifecycle_funnel_7state",
         "nc_mail_arrival_county_agg",
         "nc_mail_arrival_county_race_k11",
@@ -1987,30 +1884,6 @@ def test_blind_review_semantic_concept_and_scope_updates() -> None:
         r for r in specs["state_rates"].relationships if r.to_dataset == "state_cvap_1yr"
     )
     assert "excludes AS, GU, MP, VI" in cvap_rel.description
-
-    (chen_rel,) = (
-        r
-        for r in specs["mart_4_polling_access_voter_exp"].relationships
-        if r.to_dataset == "chen_2016_county_wait_times"
-    )
-    assert "2,307 matched rows of 2,313" in chen_rel.description
-    assert "CT Planning Regions masked" in chen_rel.description
-
-    (m1_sr,) = (
-        r
-        for r in specs["mart_1_turnout_residual_votes"].relationships
-        if r.to_dataset == "state_rates"
-    )
-    assert "2020-2024" in m1_sr.description and "PR absent in 2022" in m1_sr.description
-
-    for cty_mart in (
-        "mart_2_mail_rejection_lost_votes",
-        "mart_3_list_maintenance_policy",
-        "mart_4_polling_access_voter_exp",
-        "mart_6_governance_finance_shocks",
-        "mart_7_equity_disability_tribal_litigation",
-    ):
-        assert any("Alaska" in c and "territories" in c for c in specs[cty_mart].caveats), cty_mart
 
     assert any("ca_svprec_strip_vbm_suffix" in c for c in specs["precinct_crosswalk_2024"].caveats)
     assert any("02261" in c for c in specs["alfin_county_units"].caveats)

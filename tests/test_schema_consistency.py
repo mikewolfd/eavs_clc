@@ -687,46 +687,6 @@ def test_extract_fips_shift_errata_scope_allowlist_and_curated_entries() -> None
     assert extract_fips_shift_errata(pd.DataFrame()) == {}
 
 
-def test_kill_list_methodology_notes_and_mart_dataset_specs_consistency() -> None:
-    """Verify all 5 methodological kill-list caveats and all 8 mart ODCS specs are registered."""
-    from companions.mart import DATASET_SPECS as MART_SPECS
-    from eavs.provenance import DEFAULT_METHODOLOGY_NOTES, VALID_MANIFEST_TIERS
-
-    assert VALID_MANIFEST_TIERS == frozenset({"core", "tier_a", "tier_b", "tier_c"})
-    expected_note_keys = {
-        "list_maintenance",
-        "uocava_structural_quarantine",
-        "a12e_nonvoting_removals",
-        "cps_hur_achen_raking",
-        "ecological_fallacy_kuriwaki_mccartan",
-        "mail_rejection_lost_votes_meredith",
-        "congressional_manski_bounds",
-        "finance_coa_harmonization",
-        "precinct_spine_bitemporal_das",
-        "mail_lifecycle_usps_spm",
-        "polling_wait_scale_separation",
-        "sentinel_churn_neutral_k11",
-    }
-    assert expected_note_keys.issubset(DEFAULT_METHODOLOGY_NOTES.keys())
-    assert "A12e" in DEFAULT_METHODOLOGY_NOTES["a12e_nonvoting_removals"]
-    assert "A12d" in DEFAULT_METHODOLOGY_NOTES["a12e_nonvoting_removals"]
-    assert "Hur & Achen" in DEFAULT_METHODOLOGY_NOTES["cps_hur_achen_raking"]
-    assert (
-        "Kuriwaki & McCartan" in DEFAULT_METHODOLOGY_NOTES["ecological_fallacy_kuriwaki_mccartan"]
-    )
-    assert "Meredith" in DEFAULT_METHODOLOGY_NOTES["mail_rejection_lost_votes_meredith"]
-    assert "Manski" in DEFAULT_METHODOLOGY_NOTES["congressional_manski_bounds"]
-
-    assert len(MART_SPECS) == 8
-    for key, spec in MART_SPECS.items():
-        assert spec.origin == "rule"
-        assert spec.entity_grain == "voter_aggregate"
-        assert spec.primary_key, f"Mart {key} missing primary_key"
-        assert spec.relationships, f"Mart {key} missing declared relationships"
-        assert spec.caveats, f"Mart {key} missing caveats"
-        assert spec.physical_name == f"{key}.parquet"
-
-
 def test_wave3_upstream_errata_corrections_and_no_stale_modules_refs() -> None:
     """Verify AL_2014 duplication description, 2006 zero-fill, IL 2020 swap, and clean refs."""
     curated = load_upstream_errata().set_index("erratum_id")

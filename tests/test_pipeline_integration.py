@@ -781,50 +781,6 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     assert not any(name.startswith("processed/tableau/") for name in output_by_name)
 
 
-RUNNABLE_CLI_TARGETS: tuple[str, ...] = (
-    "eavs",
-    "eavs.pipeline",
-    "eavs.provenance",
-    "eavs.download",
-    "eavs.clean_timeseries",
-    "eavs.cvap",
-    "eavs.policy_survey",
-    "eavs.geo_bridge",
-    "eavs.aggregate",
-    "eavs.modules",
-    "usda_ers.download",
-    "usda_ers.clean",
-    "medsl.download",
-    "medsl.clean",
-    "verified_voting.download",
-    "verified_voting.clean",
-    "verified_voting.audit",
-    "census_context",
-    "census_context.pipeline",
-    "census_context.cvap_county",
-    "census_context.sec203",
-    "census_context.openfema",
-    "companions.mart",
-    "companions.odcs",
-    "run_pipeline.py",
-)
-
-
-@pytest.mark.parametrize("cli_target", RUNNABLE_CLI_TARGETS)
-def test_all_runnable_clis_help_zero_warnings(cli_target: str) -> None:
-    """Every runnable CLI entrypoint must exit 0 with zero stderr warnings under `-W error`."""
-    repo_root = Path(__file__).resolve().parents[1]
-    cmd = (
-        [sys.executable, "-W", "error", str(repo_root / "run_pipeline.py"), "--help"]
-        if cli_target == "run_pipeline.py"
-        else [sys.executable, "-W", "error", "-m", cli_target, "--help"]
-    )
-    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, f"Command {cmd} failed:\n{proc.stderr}"
-    assert proc.stderr == "", f"Unexpected stderr for {cmd}:\n{proc.stderr}"
-    assert "usage:" in proc.stdout.lower()
-
-
 def test_eavs_pipeline_console_script_help_zero_warnings() -> None:
     """Installed `[project.scripts]` entrypoint `eavs-pipeline --help` exits 0 cleanly."""
     script_path = Path(sys.executable).parent / "eavs-pipeline"

@@ -68,7 +68,6 @@ jobs:
           import companions.finance.vendor_checkbooks
           import companions.finance.vendor_checkbooks_v2
           import companions.litigation.purcell_shadow_docket
-          import companions.mart
           import companions.odcs
           import companions.policy.law_in_force
           import companions.shocks_polls.tenex_electionlink
@@ -113,7 +112,6 @@ jobs:
               companions.common,
               companions.odcs,
               companions.ddk_quality,
-              companions.mart,
               companions.crosswalks.cd_sld_manski,
               companions.crosswalks.das_bluedown_crosswalk,
               companions.crosswalks.precinct_block_spine,
@@ -169,8 +167,7 @@ jobs:
               assert importlib.util.find_spec(forbidden_dep) is None, (
                   f"{forbidden_dep} must not be a runtime wheel dep"
               )
-          assert len(companions.COMPANION_REGISTRY) >= 120
-          assert len(companions.mart.DATASET_SPECS) == 8
+          assert len(companions.COMPANION_REGISTRY) >= 119
 
           assert len(load_eavs_manifest()) > 0
           assert len(load_column_mapping("timeseries", "2.0")) > 0
@@ -214,7 +211,6 @@ jobs:
               [str(wheel_bin / "eavs-pipeline"), "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "eavs", "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "eavs.provenance", "--help"],
-              [sys.executable, "-W", "error", "-P", "-m", "companions.mart", "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "companions.odcs", "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "companions.ddk_quality", "--help"],
           )

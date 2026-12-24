@@ -2,65 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-import re
-
 import pandas as pd
 import pyarrow as pa
 
-from companions.mart import _load_errata_index
 from eavs.geo_bridge import (
     VCU_ADMIN_GRAINS,
     build_geo_bridge,
     classify_vcu_admin_grain,
     classify_vcu_admin_grain_series,
 )
-from eavs.provenance import load_upstream_errata
-
-
-def test_upstream_errata_contains_wave1a_entries_without_polluting_all_sy() -> None:
-    """MA 2024 pollworker floor & MA/ME 2020 MEDSL blanks validate cleanly & keep all_sy clean."""
-    repo_root = Path(__file__).resolve().parents[1]
-    errata = load_upstream_errata()
-    by_id = errata.set_index("erratum_id")
-
-    for eid in (
-        "MA_2024_PWORKER_STATUTORY_FLOOR",
-        "MA_2020_MEDSL_BLANKS_IN_OTHER",
-        "ME_2020_MEDSL_BLANKS_IN_OTHER",
-    ):
-        assert eid in by_id.index
-        row = by_id.loc[eid]
-        # Verify every cited .py path exists on disk (mirrors test_real_data_invariants.py).
-        for text in (str(row["pipeline_handling"]), str(row["source_reference"])):
-            for py_ref in re.findall(r"[a-zA-Z0-9_./-]+\.py", text):
-                assert (repo_root / py_ref).is_file(), f"Missing .py cited by {eid}: {py_ref}"
-
-    ma_pw = by_id.loc["MA_2024_PWORKER_STATUTORY_FLOOR"]
-    assert ma_pw["state_abbr"] == "MA"
-    assert ma_pw["years"] == "2022;2024"
-    assert "pworker_tot" in str(ma_pw["affected_columns"]).split(";")
-    assert "351/351" in str(ma_pw["evidence_summary"])
-    assert "25019" in str(ma_pw["evidence_summary"])
-    assert "1,296.5" in str(ma_pw["evidence_summary"])
-
-    ma_medsl = by_id.loc["MA_2020_MEDSL_BLANKS_IN_OTHER"]
-    assert ma_medsl["state_abbr"] == "MA"
-    assert ma_medsl["years"] == "2020"
-    assert "26,603" in str(ma_medsl["evidence_summary"])
-
-    me_medsl = by_id.loc["ME_2020_MEDSL_BLANKS_IN_OTHER"]
-    assert me_medsl["state_abbr"] == "ME"
-    assert me_medsl["years"] == "2020"
-    assert "8,844" in str(me_medsl["evidence_summary"])
-
-    # None of the three scoped entries may pollute all_state_year_keys on mart_2/3/6/7.
-    err_idx = _load_errata_index()
-    assert (2022, "MA") not in err_idx.all_state_year_keys
-    assert (2024, "MA") not in err_idx.all_state_year_keys
-    assert (2020, "MA") not in err_idx.all_state_year_keys
-    assert (2020, "ME") not in err_idx.all_state_year_keys
-    assert {(2022, "MA"), (2024, "MA")}.issubset(err_idx.pollworker_floor_state_years)
 
 
 def test_classify_vcu_admin_grain_covers_all_8_classes_and_preserves_geo_bridge_schema() -> None:

@@ -86,10 +86,6 @@ lint-all: lint
 # Alias for `format` (kept for compatibility)
 format-all: format
 
-# Build all 8 cross-pillar EAVS + companion analytical marts with receipts and ODCS parity
-marts *args:
-    uv run -m companions.mart {{ args }}
-
 # Emit full-catalog ODCS v3.2.0 contracts + Arrow parity manifest (skips data/raw/)
 odcs *args:
     uv run -m companions.odcs {{ args }}
@@ -102,10 +98,6 @@ odcs-verify *args:
 ddk-descriptor *args:
     uv run -m companions.ddk_descriptor --public-only {{ args }}
 
-# Run EAVS pipeline with opt-in connectors, all 8 analytical marts, and catalog ODCS emission
-pipeline-marts *args:
-    uv run eavs-pipeline --with-connectors --build-marts --emit-odcs {{ args }}
-
-# Run full tiered EAVS pipeline (core + Tier A/B/C verification + 8 marts + catalog ODCS)
+# Run full tiered EAVS pipeline (core + Tier A/B/C verification + catalog ODCS)
 pipeline-full *args:
-    uv run eavs-pipeline --with-connectors --with-api-connectors --with-local-connectors --build-marts --emit-odcs {{ args }}
+    uv run eavs-pipeline --with-connectors --with-api-connectors --with-local-connectors --emit-odcs {{ args }}

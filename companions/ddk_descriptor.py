@@ -247,424 +247,6 @@ PINNED_FEDERATION_ANCHORS: frozenset[str] = frozenset(
     }
 )
 
-_GUIDE_AUTHOR: Mapping[str, str] = MappingProxyType(
-    {
-        "name": "EAVS Civic Election Data Maintainers",
-        "url": "https://github.com/mikewolfd/eavs_clc",
-    }
-)
-
-# Nine "Start with a question" guides mapped 1-to-1 to the 9 analytical Marts.
-_GUIDE_SPECS: tuple[Mapping[str, Any], ...] = (
-    {
-        "id": "guide-turnout-benchmarks",
-        "title": "Voter Turnout, UOCAVA & Residual Votes",
-        "question": (
-            "How do official EAVS turnout, UOCAVA overseas ballots, same-day registration, "
-            "and residual votes compare against VEP and certified presidential totals by state?"
-        ),
-        "summary": (
-            "Start with Mart 1 for state-year turnout, UOCAVA, same-day registration, and "
-            "residual-vote benchmarks anchored to UF Election Lab VEP, MIT EPI, FEC, and MEDSL."
-        ),
-        "primary_alias": "mart-1-turnout-residual-votes",
-        "links": (
-            (
-                "mart-1-turnout-residual-votes",
-                "Mart 1: Turnout & Residual Votes",
-                "Primary state-year analytical mart combining EAVS, UOCAVA, SDR, "
-                "VEP, EPI, and FEC.",
-            ),
-            (
-                "timeseries",
-                "Core EAVS Jurisdiction Timeseries",
-                "Underlying 2004-2024 local election jurisdiction EAVS panel.",
-            ),
-            (
-                "medsl-countypres-clean",
-                "MIT MEDSL County Presidential Returns",
-                "Certified county presidential vote totals (2000-2024).",
-            ),
-        ),
-        "evidence": (
-            (
-                "U.S. EAC EAVS Datasets & Codebooks",
-                "https://www.eac.gov/research-and-data/datasets-codebooks-and-surveys",
-            ),
-            (
-                "University of Florida Election Lab",
-                "https://election.lab.ufl.edu/",
-            ),
-        ),
-    },
-    {
-        "id": "guide-mail-ballot-lifecycle",
-        "title": "Mail Ballots, Curing & USPS Delivery Delays",
-        "question": (
-            "Where are mail ballots rejected, cured, or delayed in USPS transit, "
-            "and how do postal hub restructurings affect delivery risk?"
-        ),
-        "summary": (
-            "Start with Mart 2 for county-year mail ballot rejection, curing, and USPS service "
-            "performance, paired with the 7-state administrative funnel and RTO exposure panels."
-        ),
-        "primary_alias": "mart-2-mail-rejection-lost-votes",
-        "links": (
-            (
-                "mart-2-mail-rejection-lost-votes",
-                "Mart 2: Mail Rejection & Lost Votes",
-                "Primary county-year analytical mart for mail rejections, curing, and USPS delays.",
-            ),
-            (
-                "mail-lifecycle-funnel-7state",
-                "7-State Mail Ballot Lifecycle Funnel",
-                "Administrative ballot request-to-count funnel across NC, NV, ME, GA, PA, FL, CA.",
-            ),
-            (
-                "usps-spm-county-rollup",
-                "USPS Service Performance County Rollup",
-                "County-level USPS First-Class Mail on-time performance rollup.",
-            ),
-            (
-                "usps-rto-county-exposure-2026",
-                "USPS Regional Transportation Optimization Exposure",
-                "County distance and exposure to 2025-2026 USPS 50-mile hub restructurings.",
-            ),
-        ),
-        "evidence": (
-            (
-                "U.S. EAC EAVS Datasets & Codebooks",
-                "https://www.eac.gov/research-and-data/datasets-codebooks-and-surveys",
-            ),
-            (
-                "USPS Service Performance Measurement",
-                "https://about.usps.com/what/performance/service-performance/",
-            ),
-        ),
-    },
-    {
-        "id": "guide-list-maintenance-eric",
-        "title": "Voter Roll Maintenance, Removals & ERIC Exits",
-        "question": (
-            "How do NVRA confirmation notices, A12e non-voting removals, ERIC membership changes, "
-            "and statutory voting rules relate to expected voter churn?"
-        ),
-        "summary": (
-            "Start with Mart 3 for county-year registration, confirmation-notice, removal, ERIC, "
-            "and statutory policy indicators alongside empirical voter-churn anomaly scores."
-        ),
-        "primary_alias": "mart-3-list-maintenance-policy",
-        "links": (
-            (
-                "mart-3-list-maintenance-policy",
-                "Mart 3: List Maintenance & Policy",
-                "Primary county-year analytical mart for NVRA confirmation notices, "
-                "removals, and policy.",
-            ),
-            (
-                "sentinel-churn-anomaly-scores",
-                "Sentinel Voter Churn Anomaly Scores",
-                "County-level list-maintenance churn diagnostics against empirical baselines.",
-            ),
-            (
-                "law-in-force-master-panel",
-                "State Election Law-in-Force Panel",
-                "Time-varying statutory voting rules and registration policies by state and cycle.",
-            ),
-            (
-                "eric-exit-multistate-panel-2009-2026",
-                "ERIC Membership & Exit Multistate Panel",
-                "State ERIC membership join/exit timelines and administrative "
-                "list-maintenance panel.",
-            ),
-        ),
-        "evidence": (
-            (
-                "Huber et al. (2021) Science Advances",
-                "https://doi.org/10.1126/sciadv.abe4498",
-            ),
-            (
-                "U.S. EAC EAVS Datasets & Codebooks",
-                "https://www.eac.gov/research-and-data/datasets-codebooks-and-surveys",
-            ),
-        ),
-    },
-    {
-        "id": "guide-polling-access-waits",
-        "title": "Polling Place Access, Drop Boxes & Wait Times",
-        "question": (
-            "Which counties experienced polling-place consolidations, distance jumps, "
-            "drop-box changes, or long Election Day wait times?"
-        ),
-        "summary": (
-            "Start with Mart 4 for county-year polling-place shocks, drop-box coverage, and "
-            "SPAE/CES voter-experience benchmarks with empirical wait-time kill-gate honesty."
-        ),
-        "primary_alias": "mart-4-polling-access-voter-exp",
-        "links": (
-            (
-                "mart-4-polling-access-voter-exp",
-                "Mart 4: Polling Access & Voter Experience",
-                "Primary county-year analytical mart for polling-place access, "
-                "drop boxes, and waits.",
-            ),
-            (
-                "county-polling-shock-features",
-                "County Polling-Place Shock Features",
-                "Polling-place consolidation load spikes and travel-distance jump indicators.",
-            ),
-            (
-                "polling-wait-times-mrp-county",
-                "Polling Wait Times County Benchmarks",
-                "State MRP wait-time benchmarks, shock flags, and cycle-scoped telemetry hooks.",
-            ),
-            (
-                "chen-2016-county-wait-times",
-                "Chen et al. (2020) Smartphone Wait-Time Benchmarks",
-                "Observed 2016 county Election Day polling wait-time estimates "
-                "from smartphone pings.",
-            ),
-        ),
-        "evidence": (
-            (
-                "MIT Survey of the Performance of American Elections",
-                "https://electionlab.mit.edu/research/projects/survey-performance-american-elections",
-            ),
-            (
-                "MIT SPAE 2024 Harvard Dataverse",
-                "https://doi.org/10.7910/DVN/GWBAP5",
-            ),
-        ),
-    },
-    {
-        "id": "guide-voting-tech-audits",
-        "title": "Voting Equipment, Poll Workers & Post-Election Audits",
-        "question": (
-            "Which states still use paperless DRE machines, face poll-worker recruitment "
-            "shortages, or require binding risk-limiting audits?"
-        ),
-        "summary": (
-            "Start with Mart 5 for state-year voting equipment deployment, poll-worker ratios, "
-            "and statutory post-election audit and recount mandates."
-        ),
-        "primary_alias": "mart-5-tech-audits-certification",
-        "links": (
-            (
-                "mart-5-tech-audits-certification",
-                "Mart 5: Voting Tech, Audits & Certification",
-                "Primary state-year analytical mart for equipment, poll workers, and audit laws.",
-            ),
-            (
-                "verified-voting-2024",
-                "Verified Voting 2024 Verifier",
-                "Jurisdiction-level 2024 voting equipment inventory from Verified Voting.",
-            ),
-            (
-                "verified-voting-dre-audit-2024-state",
-                "Verified Voting 2024 DRE State Audit",
-                "State-level audit comparing EAVS and Verified Voting paperless DRE counts.",
-            ),
-            (
-                "verified-voting-audit-recount-laws",
-                "Verified Voting Audit & Recount Laws",
-                "State statutory post-election audit, RLA, and recount requirement matrix.",
-            ),
-        ),
-        "evidence": (
-            (
-                "Verified Voting Verifier",
-                "https://verifiedvoting.org/verifier/",
-            ),
-            (
-                "U.S. EAC Certified Voting Systems",
-                "https://www.eac.gov/voting-equipment/certified-voting-systems",
-            ),
-        ),
-    },
-    {
-        "id": "guide-election-finance-vendors",
-        "title": "Election Budgets, Vendor Contracts & Grants",
-        "question": (
-            "How much do counties spend per voter on election administration, what do they pay "
-            "election-tech vendors, and where do philanthropic grants go?"
-        ),
-        "summary": (
-            "Start with Mart 6 for harmonized county election budgets, segregated vendor cash "
-            "versus contract ceilings, IRS Form 990 grants, local governance, and weather shocks."
-        ),
-        "primary_alias": "mart-6-governance-finance-shocks",
-        "links": (
-            (
-                "mart-6-governance-finance-shocks",
-                "Mart 6: Governance, Finance & Shocks",
-                "Primary county-year analytical mart for election budgets, vendors, "
-                "grants, and shocks.",
-            ),
-            (
-                "county-election-budgets-harmonized",
-                "Harmonized County Election Budgets",
-                "Multi-source county election expenditures with COA scope and authority grades.",
-            ),
-            (
-                "election-vendor-checkbooks",
-                "Unified Election Vendor Checkbooks",
-                "Canonical vendor disbursements and contract ceilings across state "
-                "and county portals.",
-            ),
-            (
-                "irs-990-election-grants-2021-2025",
-                "IRS Form 990 Election Grants (2021-2025)",
-                "Extracted Schedule I philanthropic election administration grants.",
-            ),
-        ),
-        "evidence": (
-            (
-                "U.S. Census Annual Survey of State & Local Government Finances",
-                "https://www.census.gov/programs-surveys/gov-finances.html",
-            ),
-            (
-                "IRS Form 990 Series Downloads",
-                "https://www.irs.gov/charities-non-profits/form-990-series-downloads",
-            ),
-        ),
-    },
-    {
-        "id": "guide-equity-litigation",
-        "title": "Voting Equity, Disability, Tribal Access & Litigation",
-        "question": (
-            "How do disability gaps, tribal land overlap, socioeconomic context, "
-            "and Purcell or VRA litigation vary across U.S. counties?"
-        ),
-        "summary": (
-            "Start with Mart 7 for county-year disability, tribal land, language-access, "
-            "socioeconomic context, and Purcell election litigation indicators."
-        ),
-        "primary_alias": "mart-7-equity-disability-tribal-litigation",
-        "links": (
-            (
-                "mart-7-equity-disability-tribal-litigation",
-                "Mart 7: Equity, Disability, Tribal & Litigation",
-                "Primary county-year analytical mart for voting equity, Section 203, "
-                "and litigation.",
-            ),
-            (
-                "purcell-litigation-cases",
-                "Purcell Election Litigation Cases",
-                "Structured docket panel of federal and state pre-election Purcell challenges.",
-            ),
-            (
-                "courtlistener-purcell-citations",
-                "CourtListener Purcell Citations",
-                "CourtListener opinion and citation anchor table for election litigation.",
-            ),
-            (
-                "vra-sec203",
-                "VRA Section 203 Language Determinations",
-                "Census Bureau Voting Rights Act Section 203 minority language determinations.",
-            ),
-        ),
-        "evidence": (
-            (
-                "CourtListener Free Law Project",
-                "https://www.courtlistener.com/",
-            ),
-            (
-                "U.S. Census VRA Section 203 Determinations",
-                "https://www.census.gov/programs-surveys/decennial-census/about/voting-rights/voting-rights-determination-file.html",
-            ),
-        ),
-    },
-    {
-        "id": "guide-cd-precincts-cvr",
-        "title": "Congressional District Rollups, Precincts & CVRs",
-        "question": (
-            "What are the sharp Manski bounds for election metrics by congressional district "
-            "(CD118-CD120) using block-VAP weights and precinct crosswalks?"
-        ),
-        "summary": (
-            "Start with Mart 8 for congressional district rollups with sharp Manski bounds, "
-            "QA-gated 51-state precinct-to-block crosswalks, and cast-vote-record diagnostics."
-        ),
-        "primary_alias": "mart-8-cd-rollups-cvr-forensics",
-        "links": (
-            (
-                "mart-8-cd-rollups-cvr-forensics",
-                "Mart 8: CD Rollups & CVR Forensics",
-                "Primary congressional-district analytical mart with Manski bounds "
-                "and CVR forensics.",
-            ),
-            (
-                "precinct-crosswalk-2024",
-                "2024 Unified Precinct Crosswalk (51 States)",
-                "2024 general-election precinct crosswalk with embedded state QA status.",
-            ),
-            (
-                "precinct-block-weights-2024",
-                "2024 Precinct-to-Census-Block Weights",
-                "2020 Census block VAP/housing-unit weights linking 2024 precincts to CDs.",
-            ),
-            (
-                "precinct-monotone-ei-diagnostics",
-                "Precinct Ecological Inference Diagnostics",
-                "Precinct-level monotone ecological inference diagnostic bounds.",
-            ),
-        ),
-        "evidence": (
-            (
-                "Redistricting Data Hub",
-                "https://redistrictingdatahub.org/",
-            ),
-            (
-                "U.S. Census Redistricting Data Office",
-                "https://www.census.gov/programs-surveys/decennial-census/about/rdo.html",
-            ),
-        ),
-    },
-    {
-        "id": "guide-town-vcu-elections",
-        "title": "New England Towns, Multi-County Municipalities & Sub-County VCUs",
-        "question": (
-            "How do sub-county town, city, township, village, ward, and municipal-board "
-            "election authorities perform natively without county-rollup distortion?"
-        ),
-        "summary": (
-            "Start with Mart 9 for native Vote-Counting Unit (VCU) administration across "
-            "New England (CT, MA, ME, NH, RI, VT), Wisconsin municipalities (including "
-            "multi-county towns), and IL/MO municipal boards anchored to dim_vcu_jurisdiction."
-        ),
-        "primary_alias": "mart-9-vcu-jurisdictions",
-        "links": (
-            (
-                "mart-9-vcu-jurisdictions",
-                "Mart 9: Native VCU & Town Elections",
-                "Primary sub-county VCU analytical mart combining Core EAVS with town-level "
-                "state admin, equipment, polling, 2024 precinct returns, municipal finance, "
-                "and VRA Section 203 MCD determinations.",
-            ),
-            (
-                "dim-vcu-jurisdiction",
-                "Vote-Counting Unit (VCU) Jurisdiction Dimension",
-                "Single-PK dimension anchor separating election-authority VCUs from "
-                "statistical county rollup containers.",
-            ),
-            (
-                "timeseries",
-                "Core EAVS Jurisdiction Timeseries",
-                "Underlying 2004-2024 local election jurisdiction EAVS panel.",
-            ),
-        ),
-        "evidence": (
-            (
-                "NIST SP 1500-100r2 Election Results Common Data Format",
-                "https://doi.org/10.6028/nist.sp.1500-100r2",
-            ),
-            (
-                "U.S. EAC EAVS Datasets & Codebooks",
-                "https://www.eac.gov/research-and-data/datasets-codebooks-and-surveys",
-            ),
-        ),
-    },
-)
 
 # High-value scientific guardrails required in urn:ddk:publisher:discovery cautions.
 _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
@@ -677,33 +259,6 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                     "(weighted_spearman >= 0.60, ppi90_coverage >= 0.85). All county mrp_wait_* "
                     "point estimates are NULL; state-level MRP benchmarks (state_mrp_wait_*) and "
                     "descriptive consolidation/distance shock flags remain valid."
-                ),
-            ),
-        ),
-        "mart-4-polling-access-voter-exp": (
-            (
-                "County MRP wait-time point estimates suppressed (mrp_point_estimates_killed=True)",
-                (
-                    "Blind 5-fold county-grouped cross-validation failed empirical kill gates "
-                    "(weighted_spearman >= 0.60, ppi90_coverage >= 0.85). All county mrp_wait_* "
-                    "point estimates are NULL; state-level MRP benchmarks (state_mrp_wait_*), "
-                    "state_* drop-box context columns, and descriptive shock flags remain valid. "
-                    "In MA 2022/2024, eavs_pworker_statutory_floor_flag=True masks "
-                    "eavs_voters_per_pollworker because reported pollworkers equal the 4x "
-                    "precinct Election Day statutory floor; check registry_is_partial_county_feed "
-                    "for single-city polling registries (Boston, Cambridge, Detroit, Milwaukee)."
-                ),
-            ),
-        ),
-        "mart-2-mail-rejection-lost-votes": (
-            (
-                "Mail rejection counts strictly understate total lost votes (Meredith et al. 2024)",
-                (
-                    "EAVS mail_rej_tot excludes unreturned, undelivered, and uncured ballots "
-                    "(understating total lost votes by >=47%). USPS post-RTO 50-mile hub metrics "
-                    "are gated to Year >= 2026; national late-risk model predictions remain NULL "
-                    "while the LOSO kill gate is tripped. state_* curing columns are state-year "
-                    "matched-coverage benchmarks repeated across counties."
                 ),
             ),
         ),
@@ -738,24 +293,6 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                 ),
             ),
         ),
-        "mart-3-list-maintenance-policy": (
-            (
-                (
-                    "A12e non-voting removals != A12d felony removals; "
-                    "neutral list-maintenance framing required"
-                ),
-                (
-                    "EAVS A12e (remov_novote) tracks NVRA Sec. 8(d) non-voting removals after "
-                    "notice non-response, never A12d (felony convictions). Per Huber et al. "
-                    "(2021), "
-                    "removal rates reflect statutory notice/response friction and must not be "
-                    "treated as a standalone list-cleanliness score. state_* confirmation-notice "
-                    "columns are state-year benchmarks repeated across counties; county-level "
-                    "eavs_confnotc_rate_of_registered clamps to [0, 1] while state-level "
-                    "state_confnotc_rate_of_registered permits > 1.0 cumulative 2-year notices."
-                ),
-            ),
-        ),
         "sentinel-churn-anomaly-scores": (
             (
                 (
@@ -779,25 +316,6 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                     "Administrative voter-roll churn panels apply k >= 11 subgroup privacy "
                     "suppression and distinguish statutory non-voting removals from felony "
                     "or move removals."
-                ),
-            ),
-        ),
-        "mart-6-governance-finance-shocks": (
-            (
-                (
-                    "Strict separation of COA scope grades, ALFIN macro denominators, "
-                    "and vendor cash vs. contract ceilings"
-                ),
-                (
-                    "Census ALFIN Code 89 is macro general-government context only (never "
-                    "election-only spend); check alfin_has_county_gov and alfin_unit_scope "
-                    "(county_gov_only vs all_local_units_combined in MA/CT/RI) before comparing "
-                    "county fiscal scales. MI county_plus_muni_twp_total and general_admin_proxy "
-                    "fallbacks leave election_share_of_county_budget NULL to prevent tier "
-                    "mismatch. Vendor cash disbursements are segregated from contract ceilings, "
-                    "Chicago BoEC (1714000000) is separated from Suburban Cook, Liberty Vote "
-                    "rebrand flags are gated to Year >= 2025, and 2020 IRS 990 grants overlap "
-                    "legacy CTCL totals."
                 ),
             ),
         ),
@@ -826,48 +344,6 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                     "'contract_ceiling_award', exclude multi-county NYC rows from single-county "
                     "rollups, separate Chicago BoEC (1714000000) from Suburban Cook, and gate "
                     "Liberty Vote rebrand flags to post-October 2025."
-                ),
-            ),
-        ),
-        "mart-7-equity-disability-tribal-litigation": (
-            (
-                "Ecological fallacy guard & Hur-Achen CPS raking required",
-                (
-                    "County demographic correlations cannot substitute for individual-level "
-                    "disparities (Kuriwaki & McCartan 2026); anchor against self-reported race "
-                    "states (AL, FL, LA, NC, SC). CPS turnout metrics use Hur & Achen (2013) "
-                    "VEP post-stratification raking."
-                ),
-            ),
-        ),
-        "mart-8-cd-rollups-cvr-forensics": (
-            (
-                (
-                    "Sharp Manski bounds for split CDs; "
-                    "QA honesty gate masks WARN_DRIFT & GATED states"
-                ),
-                (
-                    "Congressional districts with exact_share < 0.50 report no-assumption Manski "
-                    "[lower, upper] bounds with cd_metric_point_safe masked. Only qa_status == "
-                    "'PASS' states enter certified precinct-spine aggregations; 5 WARN_DRIFT "
-                    "states (IN, MI, NY, SD, UT) and 1 GATED state (AK) are masked honestly."
-                ),
-            ),
-        ),
-        "mart-9-vcu-jurisdictions": (
-            (
-                (
-                    "Native VCU grain: VT shift quarantine, small-N suppression, "
-                    "and MA statutory pollworker floor"
-                ),
-                (
-                    "Vermont 2014/2016/2020/2024 rows are quarantined under VT_S_TOWN_FIPS_SHIFT "
-                    "(vt_shift_quarantine_flag=True) with all EAVS counts and derived rates "
-                    "masked to NULL. EAVS voter/ballot proportion rates with positive "
-                    "denominator < 30 are suppressed to NULL (small_n_suppressed_flag=True; "
-                    "Kuriwaki et al. 2023), DAS small-area risk is flagged when "
-                    "eavs_regist_tot < 100 (Kenny et al. 2021), and MA 2022/2024 "
-                    "eavs_voters_per_pollworker is masked under the 4x statutory ED-only floor."
                 ),
             ),
         ),
@@ -1435,26 +911,11 @@ def _format_observed_geography(
     col_names: frozenset[str],
 ) -> str:
     """Format an honest, plain-English geography label from actual observed states/columns."""
-    if alias == "mart-8-cd-rollups-cvr-forensics":
-        return "438 U.S. Congressional Districts (CD118, CD119, and CD120)"
     if alias in {"precinct-crosswalk-2024", "precinct-block-weights-2024"} and len(states) >= 50:
         return (
             "50 U.S. states and District of Columbia "
             f"({len(states)} jurisdictions; 45 PASS, 5 WARN_DRIFT, 1 GATED)"
         )
-    if alias in {"mart-1-turnout-residual-votes", "mart-5-tech-audits-certification"} and (
-        len(states) >= 52
-    ):
-        return (
-            f"50 U.S. states, District of Columbia, and U.S. territories "
-            f"({len(states)} jurisdictions, state-year grain)"
-        )
-    if alias.startswith("mart-") and len(states) == 51 and "DC" in states:
-        return (
-            "50 U.S. states and District of Columbia county equivalents "
-            "(2022+ Census / CT Planning Regions)"
-        )
-
     n_st = len(states)
     if n_st == 1:
         st = next(iter(states))
@@ -1547,11 +1008,9 @@ def _build_publisher_discovery(
     project_version: str,
     reviewed_on: str,
 ) -> dict[str, Any]:
-    """Build Ajv-strict ``urn:ddk:publisher:discovery`` extension (guides + per-dataset records)."""
+    """Build Ajv-strict ``urn:ddk:publisher:discovery`` extension (per-dataset records)."""
     if not _CALENDAR_DATE_RE.fullmatch(reviewed_on):
         raise ValueError(f"reviewed_on must be YYYY-MM-DD calendar date; got {reviewed_on!r}.")
-
-    selected_set = frozenset(selected_aliases)
 
     def _dataset_target(alias: str) -> dict[str, Any]:
         doc = contracts_by_alias[alias]
@@ -1568,40 +1027,7 @@ def _build_publisher_discovery(
             },
         }
 
-    # 1. Guides (only emit when primary Mart alias is in selected_set).
-    guides: list[dict[str, Any]] = []
-    for spec in _GUIDE_SPECS:
-        if spec["primary_alias"] not in selected_set:
-            continue
-        links = [
-            {
-                "label": _truncate_text(label, 256),
-                "purpose": _truncate_text(purpose, 4096),
-                "target": _dataset_target(link_alias),
-            }
-            for link_alias, label, purpose in spec["links"]
-            if link_alias in selected_set
-        ]
-        if not links:
-            continue
-        evidence = [
-            {"label": _truncate_text(ev_label, 256), "url": ev_url}
-            for ev_label, ev_url in spec["evidence"]
-        ]
-        guides.append(
-            {
-                "id": spec["id"],
-                "title": _truncate_text(spec["title"], 256),
-                "question": _truncate_text(spec["question"], 4096),
-                "summary": _truncate_text(spec["summary"], 4096),
-                "author": dict(_GUIDE_AUTHOR),
-                "reviewedOn": reviewed_on,
-                "links": links[:20],
-                "evidence": evidence[:20],
-            }
-        )
-
-    # 2. Per-dataset PublisherRecords (strictly for selected_aliases).
+    # Per-dataset PublisherRecords (strictly for selected_aliases).
     records: list[dict[str, Any]] = []
     for alias in sorted(selected_aliases):
         dataset = datasets[alias]
@@ -1737,13 +1163,7 @@ def _build_publisher_discovery(
 
         records.append(record)
 
-    out: dict[str, Any] = {
-        "schemaVersion": 1,
-        "records": records,
-    }
-    if guides:
-        out["guides"] = guides
-    return out
+    return {"schemaVersion": 1, "records": records}
 
 
 def _head_with_retry(client: httpx.Client, path: str) -> httpx.Response:

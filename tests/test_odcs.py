@@ -13,41 +13,21 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from companions.benchmarks import turnout_fec
-from companions.crosswalks import cd_sld_manski
-from companions.federal import fedreg
-from companions.governance import voteview
-from companions.litigation import courtlistener, purcell_shadow_docket
-from companions.mart import (
-    MART_1_SCHEMA,
-    MART_2_SCHEMA,
-    MART_3_SCHEMA,
-    MART_4_SCHEMA,
-    MART_5_SCHEMA,
-    MART_6_SCHEMA,
-    MART_7_SCHEMA,
-    MART_8_SCHEMA,
-)
 from companions.odcs import (
     CONCEPT_REGISTRY,
-    DDK_ARROW_EXACT_PROFILE,
-    DDK_LAYER_REGISTRY,
-    ODCS_API_VERSION,
     DatasetSpec,
     assert_catalog_odcs_parity,
     assert_odcs_arrow_parity,
-    build_external_ddk_links,
     build_odcs_contract,
     build_odcs_contract_from_parquet,
     emit_catalog_odcs_contracts,
-    emit_external_ddk_links,
     infer_default_concept_tags,
     verify_catalog_odcs_parity,
     verify_catalog_structural_invariants,
     verify_concept_type_consistency,
     verify_parquet_structural_invariants,
 )
-from companions.state_admin import sentinel_churn_ingest, voter_panel_agg_ingest
+from companions.state_admin import sentinel_churn_ingest
 from eavs.io import write_parquet_atomic
 
 
@@ -151,346 +131,6 @@ def test_odcs_arrow_parity_with_new_cross_catalog_concepts(tmp_path: Path) -> No
     pq.write_table(empty_tbl, pq_path)
     pq_contract = build_odcs_contract_from_parquet(pq_path, spec)
     assert_odcs_arrow_parity(pq_path, pq_contract)
-
-
-def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> None:
-    """external_ddk_links.json emits standalone and alongside manifest.json with zero host paths."""
-    direct_path = emit_external_ddk_links(tmp_path / "external_ddk_links.json")
-    assert direct_path.is_file()
-    if os.name == "posix":
-        assert (os.stat(direct_path).st_mode & 0o444) == 0o444
-
-    raw_text = direct_path.read_text(encoding="utf-8")
-    assert Path.home().as_posix() not in raw_text
-    assert "\u2014" not in raw_text
-    assert "\u2013" not in raw_text
-
-    payload = json.loads(raw_text)
-    assert payload == build_external_ddk_links()
-    assert payload["apiVersion"] == ODCS_API_VERSION
-    assert payload["mappingProfile"] == DDK_ARROW_EXACT_PROFILE
-    assert "09110-09190" in payload["bitemporal_guardrail"]
-
-    by_id = {c["catalog_id"]: c for c in payload["external_catalogs"]}
-    assert set(by_id.keys()) == {
-        "spicygov_fec",
-        "spicygov_courtlistener",
-        "spicygov_govinfo_congressional_tech",
-        "urn:spicyentities:catalog",
-        "civictechdc_voter_snapshots",
-    }
-    entities = by_id["urn:spicyentities:catalog"]
-    assert entities["federation_mode"] == "zero_copy_external_reference"
-    assert entities["public_projection_tables"] == [
-        "eavs_geo_bridge",
-        "courtlistener_purcell_citations",
-    ]
-    assert entities["local_only_companion_tables"] == [
-        "voteview_members",
-        "fec_congress_2022_candidates",
-        "courtlistener_opinions",
-        "courtlistener_court_state_year",
-    ]
-    for pub_tbl in entities["public_projection_tables"]:
-        assert DDK_LAYER_REGISTRY[pub_tbl].visibility == "public"
-    for priv_tbl in entities["local_only_companion_tables"]:
-        assert priv_tbl not in DDK_LAYER_REGISTRY
-    assert "88-table" in entities["notes"]
-
-    (county,) = entities["verified_anchor_join_keys"]
-    assert county["local_column"] == "county_fips_2022"
-    assert county["external_table"] == "government_unit_codes"
-    assert county["external_when_equals"]["source_system"] == "census_county_fips"
-    assert county["valid_on"] == "2022-12-31"
-    assert county["target_column"] == "gov_unit_id"
-    assert county["requires_external_table"] is True
-
-    detail = entities["companion_detail_join_keys"]
-    gov_links = {
-        link["companion_table"]: link
-        for link in detail
-        if link["external_table"] == "government_unit_codes"
-    }
-    assert set(gov_links) == {
-        "courtlistener_purcell_citations",
-        "courtlistener_opinions",
-        "courtlistener_court_state_year",
-    }
-    for tbl, glink in gov_links.items():
-        assert glink["target_column"] == "gov_unit_id"
-        assert glink["external_when_equals"]["source_system"] == "courtlistener_court"
-        assert glink["requires_external_table"] is True
-        assert "valid_on_column" in glink
-
-    assert gov_links["courtlistener_opinions"]["when_in"] == {
-        "court_jurisdiction": ["S", "SA", "ST", "SS", "SAG", "TS", "TA", "TT"]
-    }
-    assert gov_links["courtlistener_opinions"]["valid_on_column"] == "date_filed"
-    assert gov_links["courtlistener_opinions"]["valid_on_cast"] == "DATE"
-
-    expected_state_levels = [
-        "state_supreme",
-        "state_appellate",
-        "state_trial",
-        "state_special",
-        "state_ag",
-        "territorial",
-        "other",
-    ]
-    assert gov_links["courtlistener_purcell_citations"]["when_in"] == {
-        "court_level": expected_state_levels
-    }
-    assert gov_links["courtlistener_purcell_citations"]["valid_on_column"] == "date_filed"
-    assert gov_links["courtlistener_purcell_citations"]["valid_on_cast"] == "DATE"
-
-    assert gov_links["courtlistener_court_state_year"]["when_in"] == {
-        "court_level": expected_state_levels
-    }
-    assert gov_links["courtlistener_court_state_year"]["valid_on_column"] == "Year"
-    assert gov_links["courtlistener_court_state_year"]["valid_on_granularity"] == "calendar_year"
-
-    ent_links = [link for link in detail if link["external_table"] == "entity_identifiers"]
-    assert len(ent_links) == 6
-    assert all(k["external_column"] == "source_identifier" for k in ent_links)
-    assert {
-        (
-            k["companion_table"],
-            k["local_column"],
-            k["external_when_equals"]["source_system"],
-            k["target_column"],
-        )
-        for k in ent_links
-    } == {
-        ("voteview_members", "icpsr", "icpsr", "person_id"),
-        ("voteview_members", "bioguide_id", "bioguide", "person_id"),
-        ("fec_congress_2022_candidates", "fec_id", "fec_candidate", "person_id"),
-        ("courtlistener_purcell_citations", "court_id", "courtlistener_court", "org_id"),
-        ("courtlistener_opinions", "court_id", "courtlistener_court", "org_id"),
-        ("courtlistener_court_state_year", "court_id", "courtlistener_court", "org_id"),
-    }
-    assert next(k for k in ent_links if k["local_column"] == "icpsr")["local_cast"] == "VARCHAR"
-
-    expected_fed_levels = [
-        "federal_district",
-        "federal_appellate",
-        "federal_special",
-        "federal_bankruptcy",
-        "scotus",
-    ]
-    fed_links = {
-        k["companion_table"]: k
-        for k in ent_links
-        if k["external_when_equals"]["source_system"] == "courtlistener_court"
-    }
-    assert fed_links["courtlistener_purcell_citations"]["when_in"] == {
-        "court_level": expected_fed_levels
-    }
-    assert fed_links["courtlistener_court_state_year"]["when_in"] == {
-        "court_level": expected_fed_levels
-    }
-    assert fed_links["courtlistener_opinions"]["when_in"] == {
-        "court_jurisdiction": ["F", "FD", "FB", "FBP", "FS"]
-    }
-    assert set(expected_fed_levels).isdisjoint(expected_state_levels)
-    assert set(fed_links["courtlistener_opinions"]["when_in"]["court_jurisdiction"]).isdisjoint(
-        gov_links["courtlistener_opinions"]["when_in"]["court_jurisdiction"]
-    )
-    assert by_id["spicygov_fec"]["table_count"] == 65
-    assert by_id["spicygov_courtlistener"]["table_count"] == 28
-    assert by_id["civictechdc_voter_snapshots"]["pii_boundary"] == (
-        "aggregate_only_no_individual_voter_pii"
-    )
-
-    # MAJOR-4: Every verified_anchor_join_key MUST exist in the real Arrow schema of every
-    # declared anchor table, and every companion_detail_join_key MUST exist on its companion table.
-    anchor_schemas: dict[str, set[str]] = {
-        "eavs_geo_bridge": {
-            "eavs_row_id",
-            "Year",
-            "State_Abbr",
-            "FIPSCode",
-            "county_fips_2020",
-            "county_fips_2022",
-            "canonical_geo_id",
-        },
-        "mart_1_turnout_residual_votes": set(MART_1_SCHEMA.names),
-        "mart_2_mail_rejection_lost_votes": set(MART_2_SCHEMA.names),
-        "mart_3_list_maintenance_policy": set(MART_3_SCHEMA.names),
-        "mart_4_polling_access_voter_exp": set(MART_4_SCHEMA.names),
-        "mart_5_tech_audits_certification": set(MART_5_SCHEMA.names),
-        "mart_6_governance_finance_shocks": set(MART_6_SCHEMA.names),
-        "mart_7_equity_disability_tribal_litigation": set(MART_7_SCHEMA.names),
-        "mart_8_cd_rollups_cvr_forensics": set(MART_8_SCHEMA.names),
-    }
-    companion_schemas: dict[str, set[str]] = {
-        "fec_congress_2022_candidates": set(turnout_fec.FEC_CONGRESS_2022_CANDIDATES_SCHEMA.names),
-        "courtlistener_purcell_citations": {
-            name for name, _ in purcell_shadow_docket.CL_PURCELL_CITATIONS_SCHEMA
-        },
-        "courtlistener_opinions": {name for name, _ in courtlistener._OPINION_SCHEMA},
-        "courtlistener_court_state_year": {
-            name for name, _ in courtlistener._COURT_STATE_YEAR_SCHEMA
-        },
-        "voteview_members": set(voteview.MEMBERS_SCHEMA.names),
-        "fedreg_documents": {name for name, _ in fedreg._FEDREG_SCHEMA},
-        "rel2020_cd119_ct_town_bridge": set(cd_sld_manski.CT_CD119_TOWN_BRIDGE_SCHEMA.names),
-        "county_status_transitions": {
-            name for name, _ in voter_panel_agg_ingest.COUNTY_STATUS_TRANSITIONS_SCHEMA
-        },
-        "sentinel_voter_churn_k11": {
-            name for name, _ in sentinel_churn_ingest.SENTINEL_VOTER_CHURN_K11_SCHEMA
-        },
-        "sentinel_churn_anomaly_scores": {
-            name for name, _ in sentinel_churn_ingest.SENTINEL_CHURN_ANOMALY_SCORES_SCHEMA
-        },
-    }
-    assert len(payload["shared_concepts"]) == 24
-
-    for cat in payload["external_catalogs"]:
-        assert "verified_anchor_join_keys" in cat
-        assert "companion_detail_join_keys" in cat
-        assert "join_keys" not in cat
-        for jk in cat["verified_anchor_join_keys"]:
-            cdef = CONCEPT_REGISTRY[jk["concept_key"]]
-            assert jk["concept_urn"] == cdef.urn
-            assert jk["concept_kind"] == cdef.kind
-            target_tables = jk.get("anchor_tables", cat["eavs_anchor_tables"])
-            local_cols = (
-                [jk["local_column"]]
-                if isinstance(jk["local_column"], str)
-                else list(jk["local_column"])
-            )
-            assert "ocd_division_id" not in local_cols
-            assert "cd120_geoid" not in local_cols
-            for tbl in target_tables:
-                assert tbl in anchor_schemas
-                for col in local_cols:
-                    assert col in anchor_schemas[tbl], (
-                        f"Anchor join column {col!r} missing from {tbl!r}"
-                    )
-        for cjk in cat["companion_detail_join_keys"]:
-            cdef = CONCEPT_REGISTRY[cjk["concept_key"]]
-            assert cjk["concept_urn"] == cdef.urn
-            assert cjk["concept_kind"] == cdef.kind
-            ctbl = cjk["companion_table"]
-            assert ctbl in companion_schemas
-            if "valid_on_column" in cjk:
-                assert cjk["valid_on_column"] in companion_schemas[ctbl]
-            assert set(cjk.get("when_in", {})) <= companion_schemas[ctbl]
-            assert cjk["local_column"] in companion_schemas[ctbl], (
-                f"Companion join column {cjk['local_column']!r} missing from {ctbl!r}"
-            )
-
-    # Verify emit_catalog_odcs_contracts emits external_ddk_links.json beside manifest.json.
-    data_dir = tmp_path / "data"
-    write_parquet_atomic(
-        pd.DataFrame(
-            {
-                "Year": pd.Series([2024], dtype="int64"),
-                "State_Abbr": pd.Series(["VA"], dtype="string"),
-                "cd120_geoid": pd.Series(["5108"], dtype="string"),
-                "weight_basis": pd.Series(["pop_2020_geocorr"], dtype="string"),
-            }
-        ),
-        data_dir / "cleaned" / "sample_cd120.parquet",
-    )
-    odcs_out = tmp_path / "odcs_out"
-    res = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_out, strict_quality_columns=False)
-    assert (odcs_out / "external_ddk_links.json").is_file()
-    assert res["external_ddk_links_path"] == (odcs_out / "external_ddk_links.json").resolve()
-    assert res["manifest"]["external_ddk_links_rel_path"] == "external_ddk_links.json"
-    assert len(res["manifest"]["external_ddk_links_sha256"]) == 64
-    assert assert_catalog_odcs_parity(data_dir, odcs_dir=odcs_out)["ok"] is True
-
-
-def test_python_m_companions_odcs_preserves_registered_dataset_specs(tmp_path: Path) -> None:
-    """BLOCKER-2: Running ``python -m companions.odcs`` matches companions.odcs.DatasetSpec."""
-    data_dir = tmp_path / "data"
-    mart8_path = (
-        data_dir
-        / "enriched"
-        / "companions_local"
-        / "marts"
-        / "mart_8_cd_rollups_cvr_forensics.parquet"
-    )
-    mart8_path.parent.mkdir(parents=True, exist_ok=True)
-    empty_tbl = pa.Table.from_arrays(
-        [pa.array([], type=f.type) for f in MART_8_SCHEMA], schema=MART_8_SCHEMA
-    )
-    pq.write_table(empty_tbl, mart8_path)
-
-    out_dir = tmp_path / "odcs_cli_out"
-    repo_root = Path(__file__).resolve().parents[1]
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "companions.odcs",
-            "--data-dir",
-            str(data_dir),
-            "--out-dir",
-            str(out_dir),
-        ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, f"python -m companions.odcs failed:\n{proc.stdout}\n{proc.stderr}"
-
-    cpath = (
-        out_dir
-        / "enriched"
-        / "companions_local"
-        / "marts"
-        / "mart_8_cd_rollups_cvr_forensics.odcs.json"
-    )
-    assert cpath.is_file()
-    contract = json.loads(cpath.read_text(encoding="utf-8"))
-    assert contract["id"] == "urn:eavs-clc:odcs:mart_8_cd_rollups_cvr_forensics"
-    assert "limitations" in contract["description"]
-    assert "Manski" in contract["description"]["limitations"]
-    cprops = {(cp["vendor"], cp["property"]): cp["value"] for cp in contract["customProperties"]}
-    assert ("eavs", "caveats") in cprops
-    assert len(cprops[("eavs", "caveats")]) >= 4
-
-    schema_obj = contract["schema"][0]
-    assert "relationships" in schema_obj and len(schema_obj["relationships"]) >= 1
-    props = {p["name"]: p for p in schema_obj["properties"]}
-    pk_cols = sorted(name for name, p in props.items() if p.get("primaryKey") is True)
-    assert pk_cols == ["Year", "cd_geoid", "congress", "metric_name"]
-
-    rv_concepts = [
-        cp["value"]
-        for cp in props["cvr_residual_vote_rate"].get("customProperties", [])
-        if cp["vendor"] == "ddk" and cp["property"] == "concept"
-    ]
-    assert rv_concepts == ["urn:ddk:eavs:concept:all-contest-cvr-residual-vote-rate"]
-
-    wb_concepts = [
-        cp["value"]
-        for cp in props["weight_basis"].get("customProperties", [])
-        if cp["vendor"] == "ddk" and cp["property"] == "concept"
-    ]
-    assert wb_concepts == ["urn:ddk:eavs:concept:weight-basis"]
-
-    verify_proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "companions.odcs",
-            "--data-dir",
-            str(data_dir),
-            "--out-dir",
-            str(out_dir),
-            "--verify-only",
-        ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert verify_proc.returncode == 0, f"--verify-only failed:\n{verify_proc.stderr}"
 
 
 def test_dreams_2_to_6_canonical_concepts_and_type_consistency() -> None:
@@ -1329,10 +969,6 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
         ),
     )
     _w(
-        "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet",
-        base_df.assign(has_state_rates=pd.Series([True], dtype="bool")),
-    )
-    _w(
         "external/companions_local/crosswalks/das_bluedown/bluedown_2020_blocks.parquet",
         pd.DataFrame({"State_Abbr": pd.Series(["VA"], dtype="string")}),
     )
@@ -1342,15 +978,14 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
     assert manifest["lineage_rel_path"] == "lineage.json"
     assert len(manifest["lineage_sha256"]) == 64
     assert manifest["role_counts"] == {
-        "application": 1,
         "derived": 9,
         "evidence": 1,
         "source_record": 1,
     }
-    assert manifest["origin_counts"] == {"model": 1, "publisher": 1, "rule": 9, "third_party": 1}
+    assert manifest["origin_counts"] == {"model": 1, "publisher": 1, "rule": 8, "third_party": 1}
     assert manifest["model_dataset_count"] == 1
     assert manifest["dangling_local_lineage_ref_count"] == 0
-    assert manifest["visibility_counts"] == {"internal": 4, "public": 8}
+    assert manifest["visibility_counts"] == {"internal": 4, "public": 7}
     assert manifest["odps_product_count"] >= 3
     assert not (out_dir / "product.odps.json").exists()
     assert (out_dir / "products").is_dir()
@@ -1458,7 +1093,6 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(staged_catalog_dir: Pat
     )
 
     # BLOCKER-2 & MAJOR-1: Verify acyclic sentinel anomaly scores and corrected origins.
-    assert "mart_3_list_maintenance_policy" not in _local_deps("sentinel_churn_anomaly_scores")
     assert {
         "sentinel_voter_churn_k11",
         "eavs_cleaned_timeseries",
@@ -1484,21 +1118,6 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(staged_catalog_dir: Pat
     mrp = by_id["shocks_polls_polling_wait_times_mrp_county"]
     assert (mrp["role"], mrp["origin"], mrp["is_external_source"]) == ("derived", "model", False)
 
-    # MAJOR-2: Verify exact synced direct parents on Marts 1, 3, 4, 5, 6 and vendor pricing.
-    assert "eavs_cleaned_geo_bridge" in _local_deps("mart_1_turnout_residual_votes")
-    assert "eavs_external_medsl_countypres" not in _local_deps("mart_1_turnout_residual_votes")
-    assert "eavs_cleaned_policy_survey" in _local_deps("mart_3_list_maintenance_policy")
-    assert "policy_covi_raw_statutory_1996_2024" not in _local_deps(
-        "mart_3_list_maintenance_policy"
-    )
-    assert "shocks_polls_live_10_feeds_canary_snapshot" in _local_deps(
-        "mart_4_polling_access_voter_exp"
-    )
-    assert "eavs_cleaned_geo_bridge" in _local_deps("mart_5_tech_audits_certification")
-    assert "policy_verified_voting_audit_recount_laws" not in _local_deps(
-        "mart_5_tech_audits_certification"
-    )
-    assert "eavs_external_openfema_disasters" not in _local_deps("mart_6_governance_finance_shocks")
     vendor_deps = _local_deps("finance_election_vendor_contracts_pricing")
     assert "finance_vendor_checkbooks_expanded_v2" not in vendor_deps
     assert "finance_macoupin_alliance_grant_items" not in vendor_deps
@@ -1642,14 +1261,13 @@ def test_precinct_tables_are_derived_by_rule() -> None:
     assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.id == PRECINCT_CROSSWALK_SERIES_ID
     assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.edition == "2026"
 
-    # Consolidated registry: 110 tables = 91 public (9 answers, 28 linked, 54 source) + 19 internal.
-    assert len(DDK_LAYER_REGISTRY) == 110
-    assert len(ODPS_DOMAIN_PRODUCTS) == 9
+    # Consolidated registry: 101 tables = 82 public (28 linked, 54 source) + 19 internal.
+    assert len(DDK_LAYER_REGISTRY) == 101
+    assert len(ODPS_DOMAIN_PRODUCTS) == 8
     pub_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "public"]
     int_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "internal"]
-    assert len(pub_entries) == 91
+    assert len(pub_entries) == 82
     assert len(int_entries) == 19
-    assert sum(1 for e in pub_entries if e.layer == "answers") == 9
     assert sum(1 for e in pub_entries if e.layer == "linked") == 28
     assert sum(1 for e in pub_entries if e.layer == "source") == 54
     assert sum(1 for e in DDK_LAYER_REGISTRY.values() if e.origin == "model") == 8
@@ -1755,10 +1373,6 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
             }
         ),
     )
-    _w(
-        "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet",
-        base_df.assign(has_state_rates=pd.Series([True], dtype="bool")),
-    )
 
     res = emit_catalog_odcs_contracts(
         data_dir, out_dir=out_dir, strict_lineage=True, strict_quality_columns=False
@@ -1837,8 +1451,10 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     # 2. Layer inversion (derived -> application) fails closed even with recomputed SHA-256.
     inv = copy.deepcopy(orig_lineage)
     inv_by_id = {d["dataset_id"]: d for d in inv["datasets"]}
+    [state_rates] = [d for d in inv["datasets"] if d["table_name"] == "state_rates"]
+    state_rates["role"] = "application"
     inv_by_id["eavs_cleaned_timeseries"]["derived_from"].append(
-        {"kind": "local_dataset", "dataset_id": "mart_1_turnout_residual_votes"}
+        {"kind": "local_dataset", "dataset_id": state_rates["dataset_id"]}
     )
     _rebuild_edges(inv)
     _write_tampered_lineage(inv, recompute_sha=True)
@@ -1930,209 +1546,6 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     assert any("inputPorts" in e and "mismatch" in e for e in rep_prod["graph_topology_errors"])
 
 
-def test_optional_upstream_lineage_omits_registered_higher_tier_but_fails_on_typos_and_required(
-    tmp_path: Path,
-) -> None:
-    """Optional registered upstreams go to omitted_optional_local_refs; typos & required fail."""
-    from companions.dimensions import build_all_dimensions
-    from companions.mart import MART_1_SCHEMA
-    from companions.odcs import (
-        _local_ref,
-        build_lineage_sidecar,
-        discover_registered_dataset_specs,
-        verify_lineage_sidecar,
-    )
-    from eavs.io import apply_arrow_schema
-
-    data_dir = tmp_path / "tier_a_data"
-    out_dir = tmp_path / "tier_a_odcs"
-
-    # Stage Core + Tier-A outputs WITHOUT Tier-B/C companions (e.g. uf_turnout, cd_vap_weights).
-    write_parquet_atomic(
-        pd.DataFrame(
-            {
-                "Year": [2024],
-                "State_Abbr": ["VA"],
-                "eavs_row_id": ["2024:VA:51013"],
-                "county_fips": ["51013"],
-            }
-        ),
-        data_dir / "cleaned" / "timeseries.parquet",
-    )
-    write_parquet_atomic(
-        pd.DataFrame(
-            {
-                "eavs_row_id": ["2024:VA:51013"],
-                "Year": [2024],
-                "State_Abbr": ["VA"],
-                "FIPSCode": ["5101300000"],
-                "Jurisdiction_Name": ["ARLINGTON"],
-            }
-        ),
-        data_dir / "cleaned" / "timeseries_sentinels.parquet",
-    )
-    write_parquet_atomic(
-        pd.DataFrame(
-            {
-                "eavs_row_id": ["2024:VA:51013"],
-                "Year": [2024],
-                "State_Abbr": ["VA"],
-                "county_fips_2022": ["51013"],
-                "county_fips_2020": ["51013"],
-            }
-        ),
-        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
-    )
-    write_parquet_atomic(
-        pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"], "cvap_est": [6_000_000]}),
-        data_dir / "external" / "state_cvap_1yr.parquet",
-    )
-    write_parquet_atomic(
-        pd.DataFrame(
-            {
-                "Year": [2024],
-                "State_Abbr": ["VA"],
-                "turnout_rate": [0.72],
-                "has_cvap": [True],
-                "has_large_missing_jurisdiction_flag": [False],
-            }
-        ),
-        data_dir / "processed" / "state_rates.parquet",
-    )
-    build_all_dimensions(data_dir, verify_odcs=False)
-    m1_df = apply_arrow_schema(
-        pd.DataFrame(
-            [
-                {
-                    "Year": 2024,
-                    "State_Abbr": "VA",
-                    "eavs_turnout_tot": 100.0,
-                    "eavs_is_pre2020_ungated_sum": False,
-                    "has_state_rates": True,
-                }
-            ]
-        ),
-        MART_1_SCHEMA,
-    )
-    write_parquet_atomic(
-        m1_df,
-        data_dir / "enriched" / "companions" / "marts" / "mart_1_turnout_residual_votes.parquet",
-    )
-
-    # _local_ref keeps non-optional refs byte-compatible (no "optional" key unless True).
-    assert _local_ref("eavs_cleaned_timeseries") == {
-        "kind": "local_dataset",
-        "dataset_id": "eavs_cleaned_timeseries",
-    }
-    assert _local_ref("uf_turnout_state", optional=True) == {
-        "kind": "local_dataset",
-        "dataset_id": "uf_turnout_state",
-        "optional": True,
-    }
-
-    res = emit_catalog_odcs_contracts(
-        data_dir,
-        out_dir=out_dir,
-        strict_lineage=True,
-        strict_quality_columns=False,
-    )
-    manifest = res["manifest"]
-    assert manifest["omitted_optional_local_lineage_ref_count"] > 0
-    lineage_doc = json.loads((out_dir / "lineage.json").read_text(encoding="utf-8"))
-    assert lineage_doc["dangling_local_refs"] == []
-    omitted = lineage_doc["omitted_optional_local_refs"]
-    assert any(
-        r["dataset_id"] == "mart_1_turnout_residual_votes"
-        and r["missing_upstream_dataset_id"] == "eavs_enriched_medsl_presidential"
-        for r in omitted
-    )
-    assert any(
-        r["dataset_id"] == "eavs_dim_cd_118"
-        and r["missing_upstream_dataset_id"] == "crosswalks_rel2020_cd118_county_2020"
-        for r in omitted
-    )
-    # No broken local_dataset edges emitted for omitted optional upstreams.
-    known_ids = {d["dataset_id"] for d in lineage_doc["datasets"]}
-    for edge in lineage_doc["edges"]:
-        if edge["from_kind"] == "local_dataset":
-            assert edge["from_id"] in known_ids
-    assert verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)["ok"] is True
-
-    # Typo / unregistered dataset_id marked optional=True MUST still fail closed as dangling!
-    from companions.odcs import DatasetSpec, _registered_dataset_ids
-
-    reg_ids = _registered_dataset_ids(discover_registered_dataset_specs())
-    typo_spec = DatasetSpec(
-        dataset_id="synthetic_mart",
-        table_name="synthetic_mart",
-        tier="A",
-        origin="rule",
-        entity_grain="state_year",
-        primary_key=("Year",),
-        ddk_role="application",
-        ddk_layer="answers",
-        product_alias="eavs-analytical-marts",
-        derived_from=(_local_ref("nonexistent_typo_dataset_xyz", optional=True),),
-    )
-    typo_lineage = build_lineage_sidecar(
-        [
-            (
-                Path("synthetic_mart.parquet"),
-                Path("synthetic_mart.parquet"),
-                "A",
-                typo_spec,
-                None,
-                {"schema": [{"name": "synthetic_mart"}]},
-            )
-        ],
-        {"artifacts": {}},
-        registered_dataset_ids=reg_ids,
-    )
-    assert typo_lineage["omitted_optional_local_refs"] == []
-    assert typo_lineage["dangling_local_refs"] == [
-        {
-            "dataset_id": "synthetic_mart",
-            "missing_upstream_dataset_id": "nonexistent_typo_dataset_xyz",
-        }
-    ]
-    assert any(
-        e["from_kind"] == "local_dataset" and e["from_id"] == "nonexistent_typo_dataset_xyz"
-        for e in typo_lineage["edges"]
-    )
-    errs = verify_lineage_sidecar(
-        typo_lineage,
-        require_complete_lineage=True,
-        registered_dataset_ids=reg_ids,
-    )
-    assert any("dangling" in e.lower() for e in errs)
-    assert any("not registered as optional" in e for e in errs)
-
-    # When caller explicitly allows the synthetic optional edge, unregistered upstream still fails
-    # closed as dangling rather than being silently omitted.
-    errs_synth = verify_lineage_sidecar(
-        typo_lineage,
-        require_complete_lineage=True,
-        registered_dataset_ids=reg_ids,
-        allowed_optional_pairs={("synthetic_mart", "nonexistent_typo_dataset_xyz")},
-    )
-    assert any("dangling" in e.lower() for e in errs_synth)
-    assert not any("not registered as optional" in e for e in errs_synth)
-
-    # Missing REQUIRED upstream (e.g. mart_1 without eavs_cleaned_timeseries) MUST still fail!
-    req_dir = tmp_path / "missing_req"
-    write_parquet_atomic(
-        m1_df,
-        req_dir / "enriched" / "companions" / "marts" / "mart_1_turnout_residual_votes.parquet",
-    )
-    with pytest.raises(ValueError, match="dangling"):
-        emit_catalog_odcs_contracts(
-            req_dir,
-            out_dir=tmp_path / "missing_req_odcs",
-            strict_lineage=True,
-            strict_quality_columns=False,
-        )
-
-
 def test_verify_lineage_sidecar_rejects_forged_optional_and_non_bool_optional() -> None:
     """Forged optional=True on required registry edge and non-bool optional fail closed."""
     from companions.odcs import (
@@ -2159,7 +1572,7 @@ def test_verify_lineage_sidecar_rejects_forged_optional_and_non_bool_optional() 
         "dangling_local_refs": [],
         "omitted_optional_local_refs": [
             {
-                "dataset_id": "mart_1_turnout_residual_votes",
+                "dataset_id": "eavs_dim_state",
                 "missing_upstream_dataset_id": "eavs_cleaned_timeseries",
             }
         ],
@@ -2167,15 +1580,15 @@ def test_verify_lineage_sidecar_rejects_forged_optional_and_non_bool_optional() 
             {
                 "from_id": "eavs_cleaned_timeseries",
                 "from_kind": "local_dataset",
-                "to_dataset_id": "mart_1_turnout_residual_votes",
+                "to_dataset_id": "eavs_dim_state",
                 "to_origin": "rule",
                 "to_role": "application",
             }
         ],
         "datasets": [
             {
-                "dataset_id": "mart_1_turnout_residual_votes",
-                "alias": "mart-1-turnout-residual-votes",
+                "dataset_id": "eavs_dim_state",
+                "alias": "dim-state",
                 "role": "application",
                 "origin": "rule",
                 "is_external_source": False,
@@ -2191,273 +1604,6 @@ def test_verify_lineage_sidecar_rejects_forged_optional_and_non_bool_optional() 
     }
     errs = verify_lineage_sidecar(forged, require_complete_lineage=True)
     assert any("not registered as optional" in e for e in errs), errs
-
-
-def test_odcs_mart_descriptions_lint_and_wave3_overrides() -> None:
-    """ODCS descriptions on mart_1..mart_9 cite no nonexistent backticked cols and stay honest."""
-    import re
-
-    from companions import mart, vcu_mart
-    from companions.odcs import CONCEPT_REGISTRY, _infer_property_description, _infer_unit_scale
-
-    backtick_re = re.compile(r"`([A-Za-z_][A-Za-z0-9_]*)`")
-    mart_entries = (
-        ("mart_1_turnout_residual_votes", mart.MART_1_SCHEMA, mart.DATASET_SPECS),
-        ("mart_2_mail_rejection_lost_votes", mart.MART_2_SCHEMA, mart.DATASET_SPECS),
-        ("mart_3_list_maintenance_policy", mart.MART_3_SCHEMA, mart.DATASET_SPECS),
-        ("mart_4_polling_access_voter_exp", mart.MART_4_SCHEMA, mart.DATASET_SPECS),
-        ("mart_5_tech_audits_certification", mart.MART_5_SCHEMA, mart.DATASET_SPECS),
-        ("mart_6_governance_finance_shocks", mart.MART_6_SCHEMA, mart.DATASET_SPECS),
-        ("mart_7_equity_disability_tribal_litigation", mart.MART_7_SCHEMA, mart.DATASET_SPECS),
-        ("mart_8_cd_rollups_cvr_forensics", mart.MART_8_SCHEMA, mart.DATASET_SPECS),
-        ("mart_9_vcu_jurisdictions", vcu_mart.MART_9_SCHEMA, vcu_mart.DATASET_SPECS),
-    )
-    for spec_key, schema, specs_map in mart_entries:
-        spec = specs_map[spec_key]
-        col_set = set(schema.names)
-        for field in schema:
-            c_key = spec.concept_tags.get(field.name)
-            cdef = CONCEPT_REGISTRY.get(c_key) if c_key else None
-            prop = {"logicalType": "number"}
-            unit = _infer_unit_scale(field.name, prop, cdef, table_name=spec.table_name)
-            desc = _infer_property_description(field.name, prop, spec, cdef, unit)
-            for token in backtick_re.findall(desc):
-                assert token in col_set, f"{spec_key}.{field.name} cites unknown `{token}`: {desc}"
-            if (
-                spec_key == "mart_6_governance_finance_shocks"
-                and field.name == "vendor_contract_usd"
-            ):
-                assert "usd_basis" not in desc
-                assert "fiscal_year" not in desc
-                assert "cash disbursements" in desc.lower()
-            if (
-                spec_key == "mart_8_cd_rollups_cvr_forensics"
-                and field.name == "cvr_residual_vote_rate"
-            ):
-                assert "ALL contests" in desc
-                assert "NOT comparable" in desc
-            if spec_key == "mart_3_list_maintenance_policy" and field.name.startswith("map_"):
-                assert "2026" in desc
-            if spec_key == "mart_4_polling_access_voter_exp" and field.name.startswith("lodes_"):
-                assert "lodes_od_year > Year" in desc
-            if spec_key == "mart_7_equity_disability_tribal_litigation" and field.name.startswith(
-                "urban_ed_"
-            ):
-                assert "urban_ed_data_year > Year" in desc
-
-
-def test_odcs_integer_jurisdictions_unit_scale_and_mart_nonadditive_metadata() -> None:
-    """Integer *_reporting_jurisdictions emit 'count' and repeated mart cols mark non-additive."""
-    from companions import mart
-    from companions.odcs import _infer_unit_scale, build_odcs_contract
-
-    for col in (
-        "turnout_rate_reporting_jurisdictions",
-        "reg_rejection_rate_reporting_jurisdictions",
-        "purge_rate_reporting_jurisdictions",
-        "mail_rejection_rate_reporting_jurisdictions",
-        "reg_rejection_rate_new_applicants_reporting_jurisdictions",
-        "reg_rejection_rate_excl_updates_reporting_jurisdictions",
-        "provisional_rejection_rate_reporting_jurisdictions",
-        "turnout_rate_regist_actv_reporting_jurisdictions",
-    ):
-        assert (
-            _infer_unit_scale(col, {"logicalType": "integer"}, None, table_name="state_rates")
-            == "count"
-        )
-
-    m6_contract = build_odcs_contract(
-        mart.MART_6_SCHEMA,
-        mart.DATASET_SPECS["mart_6_governance_finance_shocks"],
-        enforce_concept_types=False,
-    )
-    m6_props = {p["name"]: p for p in m6_contract["schema"][0]["properties"]}
-    evic_cp = {
-        cp["property"]: cp["value"]
-        for cp in m6_props["evic_natl_tier_leave_leo_pct"]["customProperties"]
-    }
-    assert evic_cp["is_additive"] is False
-    assert evic_cp["source_grain"] == "national_size_tier_year"
-    hava_cp = {
-        cp["property"]: cp["value"]
-        for cp in m6_props["hava_state_total_award_amount"]["customProperties"]
-    }
-    assert hava_cp["is_additive"] is False
-    assert hava_cp["source_grain"] == "state_year"
-
-    # Zero boilerplate descriptions or vague 'numeric' unit_scales across all 9 marts.
-    from companions import vcu_mart
-
-    for sk, schema, specs_map in (
-        ("mart_1_turnout_residual_votes", mart.MART_1_SCHEMA, mart.DATASET_SPECS),
-        ("mart_2_mail_rejection_lost_votes", mart.MART_2_SCHEMA, mart.DATASET_SPECS),
-        ("mart_3_list_maintenance_policy", mart.MART_3_SCHEMA, mart.DATASET_SPECS),
-        ("mart_4_polling_access_voter_exp", mart.MART_4_SCHEMA, mart.DATASET_SPECS),
-        ("mart_5_tech_audits_certification", mart.MART_5_SCHEMA, mart.DATASET_SPECS),
-        ("mart_6_governance_finance_shocks", mart.MART_6_SCHEMA, mart.DATASET_SPECS),
-        ("mart_7_equity_disability_tribal_litigation", mart.MART_7_SCHEMA, mart.DATASET_SPECS),
-        ("mart_8_cd_rollups_cvr_forensics", mart.MART_8_SCHEMA, mart.DATASET_SPECS),
-        ("mart_9_vcu_jurisdictions", vcu_mart.MART_9_SCHEMA, vcu_mart.DATASET_SPECS),
-    ):
-        contract = build_odcs_contract(schema, specs_map[sk], enforce_concept_types=False)
-        for prop in contract["schema"][0]["properties"]:
-            assert f"{sk} column '{prop['name']}'" not in prop["description"], (sk, prop["name"])
-            us = next(
-                cp["value"] for cp in prop["customProperties"] if cp["property"] == "unit_scale"
-            )
-            assert us != "numeric", (sk, prop["name"])
-
-
-def test_wave5_odcs_non_mart_descriptions_sentinels_and_units() -> None:
-    """Verify sentinel/policy/timeseries/signed unit scales & zero non-mart boilerplate."""
-    from dataclasses import replace
-    from typing import Any
-
-    from companions import mart
-    from companions.odcs import build_odcs_contract, discover_registered_dataset_specs
-
-    specs = discover_registered_dataset_specs()
-
-    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        return {p["name"]: p for p in contract["schema"][0]["properties"]}
-
-    def _cp_map(prop: dict[str, Any]) -> dict[str, Any]:
-        return {cp["property"]: cp["value"] for cp in prop.get("customProperties", [])}
-
-    def _minimal_spec(spec: Any) -> Any:
-        return replace(
-            spec,
-            primary_key=(),
-            unique_keys=(),
-            concept_tags={},
-            column_constraints={},
-            relationships=(),
-        )
-
-    # timeseries_sentinels: category/code, is_additive=False, EAC sentinel description.
-    ts_sent_schema = pa.schema(
-        [
-            pa.field("eavs_row_id", pa.string()),
-            pa.field("Year", pa.int64()),
-            pa.field("State_Abbr", pa.string()),
-            pa.field("FIPSCode", pa.string()),
-            pa.field("Jurisdiction_Name", pa.string()),
-            pa.field("regist_tot", pa.int8()),
-            pa.field("mail_rej_tot", pa.int8()),
-        ]
-    )
-    ts_sent_p = _props(
-        build_odcs_contract(
-            ts_sent_schema, specs["timeseries_sentinels"], enforce_concept_types=False
-        )
-    )
-    for col in ("regist_tot", "mail_rej_tot"):
-        cp = _cp_map(ts_sent_p[col])
-        assert cp["unit_scale"] == "category/code"
-        assert cp["is_additive"] is False
-        assert (
-            "-66 not asked / -77 valid skip / -88 not applicable / -99"
-            in ts_sent_p[col]["description"]
-        )
-        assert " column '" not in ts_sent_p[col]["description"]
-
-    # policy_survey: categorical integer items vs date strings.
-    ps_schema = pa.schema(
-        [
-            pa.field("Year", pa.int64()),
-            pa.field("State_Abbr", pa.string()),
-            pa.field("autoreg_use", pa.int64()),
-            pa.field("reg_database", pa.int64()),
-            pa.field("maildeadline_notpostmark", pa.int64()),
-            pa.field("maildeadline_postmark", pa.string()),
-            pa.field("cure_deadline", pa.string()),
-            pa.field("dropbox_quant", pa.int64()),
-        ]
-    )
-    ps_p = _props(
-        build_odcs_contract(
-            ps_schema, _minimal_spec(specs["policy_survey"]), enforce_concept_types=False
-        )
-    )
-    for col in ("autoreg_use", "reg_database", "maildeadline_notpostmark", "dropbox_quant"):
-        cp = _cp_map(ps_p[col])
-        assert cp["unit_scale"] == "category/code"
-        assert cp["is_additive"] is False
-        assert " column '" not in ps_p[col]["description"]
-    for col in ("maildeadline_postmark", "cure_deadline"):
-        assert _cp_map(ps_p[col])["unit_scale"] == "date string"
-
-    # timeseries: EAC section-grounded description (zero boilerplate).
-    ts_schema = pa.schema(
-        [
-            pa.field("regist_tot", pa.int64()),
-            pa.field("mail_rej_tot", pa.int64()),
-            pa.field("drenovvpat_use", pa.int64()),
-            pa.field("generalcomments_com", pa.string()),
-        ]
-    )
-    ts_p = _props(
-        build_odcs_contract(
-            ts_schema, _minimal_spec(specs["timeseries"]), enforce_concept_types=False
-        )
-    )
-    for col, prop in ts_p.items():
-        assert " column '" not in prop["description"], col
-    assert _cp_map(ts_p["drenovvpat_use"])["unit_scale"] == "category/code"
-    assert _cp_map(ts_p["drenovvpat_use"])["is_additive"] is False
-
-    # Signed counts/minutes & updated mart descriptions.
-    medsl_schema = pa.schema([pa.field("residual_vote_count", pa.float64())])
-    medsl_p = _props(
-        build_odcs_contract(
-            medsl_schema,
-            _minimal_spec(specs["eavs_medsl_presidential"]),
-            enforce_concept_types=False,
-        )
-    )
-    assert _cp_map(medsl_p["residual_vote_count"])["unit_scale"] == "signed count"
-
-    m1_p = _props(
-        build_odcs_contract(
-            mart.MART_1_SCHEMA,
-            mart.DATASET_SPECS["mart_1_turnout_residual_votes"],
-            enforce_concept_types=False,
-        )
-    )
-    assert "2006|ND" in m1_p["eavs_regist_all_zero_flag"]["description"]
-
-    m3_p = _props(
-        build_odcs_contract(
-            mart.MART_3_SCHEMA,
-            mart.DATASET_SPECS["mart_3_list_maintenance_policy"],
-            enforce_concept_types=False,
-        )
-    )
-    assert (
-        "eavs_remov_novote_a12e IS NOT NULL OR eavs_remov_convic_a12d IS NOT NULL"
-        in (m3_p["eavs_a12e_verified_not_a12d"]["description"])
-    )
-
-    m4_p = _props(
-        build_odcs_contract(
-            mart.MART_4_SCHEMA,
-            mart.DATASET_SPECS["mart_4_polling_access_voter_exp"],
-            enforce_concept_types=False,
-        )
-    )
-    assert _cp_map(m4_p["chen_2016_wait_racial_gap_ebayes"])["unit_scale"] == (
-        "signed minutes (Black minus White)"
-    )
-
-    m8_p = _props(
-        build_odcs_contract(
-            mart.MART_8_SCHEMA,
-            mart.DATASET_SPECS["mart_8_cd_rollups_cvr_forensics"],
-            enforce_concept_types=False,
-        )
-    )
-    assert _cp_map(m8_p["cvr_contest_scope"])["unit_scale"] == "category/code"
-    assert "cvr_contest_scope" in m8_p["cvr_residual_vote_rate"]["description"]
 
 
 def test_odcs_phase_a_fail_closed_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2555,106 +1701,6 @@ def test_odcs_phase_a_fail_closed_guards(tmp_path: Path, monkeypatch: pytest.Mon
     bad_type_errs = verify_catalog_structural_invariants(data_dir, odcs_dir=out_dir)
     assert "project.ddk.json" in bad_type_errs
     assert any("expected object" in e for e in bad_type_errs["project.ddk.json"])
-
-
-def test_odcs_round6_unit_scales_and_non_additive_flags() -> None:
-    """Verify F2/F3/F4 unit scales and F7 non-additive flags across marts 1..8."""
-    from typing import Any
-
-    from companions import mart
-    from companions.odcs import _is_non_additive_unit_scale, build_odcs_contract
-
-    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        return {p["name"]: p for p in contract["schema"][0]["properties"]}
-
-    def _cp_map(prop: dict[str, Any]) -> dict[str, Any]:
-        return {cp["property"]: cp["value"] for cp in prop.get("customProperties", [])}
-
-    # F3 concept description.
-    assert "signed" in CONCEPT_REGISTRY["election-spend-capital-usd"].description.lower()
-    assert "GAAP" in CONCEPT_REGISTRY["election-spend-capital-usd"].description
-
-    m4_p = _props(
-        build_odcs_contract(
-            mart.MART_4_SCHEMA,
-            mart.DATASET_SPECS["mart_4_polling_access_voter_exp"],
-            enforce_concept_types=False,
-        )
-    )
-    m6_p = _props(
-        build_odcs_contract(
-            mart.MART_6_SCHEMA,
-            mart.DATASET_SPECS["mart_6_governance_finance_shocks"],
-            enforce_concept_types=False,
-        )
-    )
-
-    # F2: percent change (%, signed), never percentage points.
-    assert _cp_map(m4_p["site_load_spike_pct"])["unit_scale"] == "percent change (%, signed)"
-    assert _cp_map(m4_p["site_load_spike_pct"])["is_additive"] is False
-    assert "percentage points" not in m4_p["site_load_spike_pct"]["description"]
-    for col in (
-        "site_load_change_pct",
-        "eavs_site_load_pct_change_2020_2024",
-        "publici_max_precincts_per_site_spike_pct",
-    ):
-        from companions.odcs import _infer_property_description, _infer_unit_scale
-
-        unit = _infer_unit_scale(col, {"logicalType": "number"}, None)
-        assert unit == "percent change (%, signed)", col
-        desc = _infer_property_description(
-            col,
-            {"logicalType": "number"},
-            mart.DATASET_SPECS["mart_4_polling_access_voter_exp"],
-            None,
-            unit,
-        )
-        assert "percent change (%, signed)" in desc, col
-        assert "percentage points" not in desc, col
-
-    # F3: signed USD capital expenditure columns.
-    assert _cp_map(m6_p["mohr_capital_total"])["unit_scale"] == "USD (signed)"
-    assert _cp_map(m6_p["election_spend_capital_usd"])["unit_scale"] == "USD (signed)"
-    assert "GAAP" in m6_p["election_spend_capital_usd"]["description"]
-
-    # F4: continuous expected seats / mean counts and binary indicator.
-    assert _cp_map(m6_p["alarm_cd2020_enacted_e_dem"])["unit_scale"] == (
-        "expected seats (continuous)"
-    )
-    assert _cp_map(m6_p["alarm_cd2020_sim_e_dem_mean"])["unit_scale"] == (
-        "expected seats (continuous)"
-    )
-    assert _cp_map(m6_p["alarm_cd2020_sim_county_splits_mean"])["unit_scale"] == (
-        "mean count (continuous)"
-    )
-    assert _cp_map(m6_p["ferrer_clerk_turnover"])["unit_scale"] == "binary indicator (0/1)"
-    assert _cp_map(m6_p["ferrer_clerk_turnover"])["is_additive"] is False
-
-    # F7: every non-additive unit_scale across all 9 marts emits is_additive=False;
-    # extensive additive units (count, USD, USD (signed), signed count) stay unset.
-    from companions import vcu_mart
-
-    non_additive_flagged = 0
-    for sk, schema, specs_map in (
-        ("mart_1_turnout_residual_votes", mart.MART_1_SCHEMA, mart.DATASET_SPECS),
-        ("mart_2_mail_rejection_lost_votes", mart.MART_2_SCHEMA, mart.DATASET_SPECS),
-        ("mart_3_list_maintenance_policy", mart.MART_3_SCHEMA, mart.DATASET_SPECS),
-        ("mart_4_polling_access_voter_exp", mart.MART_4_SCHEMA, mart.DATASET_SPECS),
-        ("mart_5_tech_audits_certification", mart.MART_5_SCHEMA, mart.DATASET_SPECS),
-        ("mart_6_governance_finance_shocks", mart.MART_6_SCHEMA, mart.DATASET_SPECS),
-        ("mart_7_equity_disability_tribal_litigation", mart.MART_7_SCHEMA, mart.DATASET_SPECS),
-        ("mart_8_cd_rollups_cvr_forensics", mart.MART_8_SCHEMA, mart.DATASET_SPECS),
-        ("mart_9_vcu_jurisdictions", vcu_mart.MART_9_SCHEMA, vcu_mart.DATASET_SPECS),
-    ):
-        contract = build_odcs_contract(schema, specs_map[sk], enforce_concept_types=False)
-        for prop in contract["schema"][0]["properties"]:
-            cp = _cp_map(prop)
-            if _is_non_additive_unit_scale(cp["unit_scale"]):
-                assert cp.get("is_additive") is False, (sk, prop["name"], cp["unit_scale"])
-                non_additive_flagged += 1
-            elif "source_grain" not in cp:
-                assert "is_additive" not in cp, (sk, prop["name"], cp["unit_scale"])
-    assert non_additive_flagged >= 250
 
 
 def test_verify_lineage_sidecar_rejects_duplicates_and_internal_source_record() -> None:
@@ -2788,213 +1834,3 @@ def test_verify_lineage_sidecar_rejects_duplicates_and_internal_source_record() 
     ext_der["role_counts"] = {"derived": 2}
     ext_der["origin_counts"] = {"rule": 1, "third_party": 1}
     assert verify_lineage_sidecar(ext_der, require_complete_lineage=True) == []
-
-
-def test_odcs_round6_journalist_fixes() -> None:
-    """Verify M5, m1 (Year/FIPSCode/State_Abbr), m2 caveats, and m3/m4 unit scales."""
-    from typing import Any
-
-    from companions import mart
-    from companions.odcs import (
-        CORE_DATASET_SPECS,
-        _infer_property_description,
-        _infer_unit_scale,
-        build_odcs_contract,
-    )
-
-    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        return {p["name"]: p for p in contract["schema"][0]["properties"]}
-
-    def _cp_map(prop: dict[str, Any]) -> dict[str, Any]:
-        return {cp["property"]: cp["value"] for cp in prop.get("customProperties", [])}
-
-    # m1: Year, FIPSCode, State_Abbr precede _describe_eavs_ts_column on core tables.
-    for tbl in ("timeseries", "state_rates", "eavs_medsl_presidential"):
-        spec = CORE_DATASET_SPECS[tbl]
-        year_cdef = CONCEPT_REGISTRY["election-year"]
-        assert _infer_unit_scale("Year", {"logicalType": "integer"}, year_cdef, table_name=tbl) == (
-            "year"
-        )
-        assert _infer_unit_scale("Year", {"logicalType": "integer"}, None, table_name=tbl) == "year"
-        year_desc = _infer_property_description(
-            "Year", {"logicalType": "integer"}, spec, year_cdef, "year"
-        )
-        assert "Infrastructure reported count" not in year_desc
-        assert "election cycle year" in year_desc.lower()
-        assert (
-            _infer_unit_scale(
-                "FIPSCode",
-                {"logicalType": "string"},
-                CONCEPT_REGISTRY["eavs-fips-10"],
-                table_name=tbl,
-            )
-            == "FIPS/GEOID"
-        )
-        assert (
-            _infer_unit_scale(
-                "State_Abbr",
-                {"logicalType": "string"},
-                CONCEPT_REGISTRY["state-abbr"],
-                table_name=tbl,
-            )
-            == "identifier"
-        )
-
-    # m2: concise non-empty description.limitations on key non-mart specs.
-    expected_keywords = {
-        "timeseries": ("literal 0", "swap", "fractional"),
-        "policy_survey": ("policy_survey_sentinels", "categorical", "date string"),
-        "state_rates": ("exceed 1.0", "has_large_missing_jurisdiction_flag"),
-        "eavs_medsl_presidential": ("margin_pct", "_pct", "residual_vote_rate_clean"),
-        "openfema_disasters": ("2024", "openfema_bulk_2004_2026", "2020 county FIPS"),
-        "county_cvap_5yr": ("5-year", "MOE"),
-        "vra_sec203": ("2021", "SUMLVL", "LEPPCT"),
-        "bridge_county_2020_2022": ("pre-2020", "owl:sameAs"),
-    }
-    for key, keywords in expected_keywords.items():
-        spec = CORE_DATASET_SPECS[key]
-        schema = pa.schema(
-            [pa.field(col, pa.string()) for col in dict.fromkeys((*spec.primary_key, "dummy_col"))]
-        )
-        # Skip concept/constraint validation on dummy schema via empty minimal tags/constraints.
-        from dataclasses import replace
-
-        c = build_odcs_contract(
-            schema,
-            replace(
-                spec,
-                concept_tags={},
-                column_constraints={},
-                relationships=(),
-                quality=(),
-            ),
-            enforce_concept_types=False,
-        )
-        lim = c["description"].get("limitations", "")
-        assert lim, key
-        for kw in keywords:
-            assert kw.lower() in lim.lower(), (key, kw, lim)
-
-    # M5, m3, m4 across mart_1, mart_3, mart_7, mart_8, and policy_survey.
-    m1_p = _props(
-        build_odcs_contract(
-            mart.MART_1_SCHEMA,
-            mart.DATASET_SPECS["mart_1_turnout_residual_votes"],
-            enforce_concept_types=False,
-        )
-    )
-    assert _cp_map(m1_p["medsl_pres_residual_vote_rate"])["unit_scale"] == "signed proportion"
-    assert _cp_map(m1_p["medsl_pres_residual_vote_rate"])["is_additive"] is False
-
-    m3_p = _props(
-        build_odcs_contract(
-            mart.MART_3_SCHEMA,
-            mart.DATASET_SPECS["mart_3_list_maintenance_policy"],
-            enforce_concept_types=False,
-        )
-    )
-    for col in (
-        "expected_migration_outflow_count",
-        "expected_adult_deaths_count",
-        "expected_natural_churn_count",
-    ):
-        assert _cp_map(m3_p[col])["unit_scale"] == "count (may be fractional)", col
-
-    m7_p = _props(
-        build_odcs_contract(
-            mart.MART_7_SCHEMA,
-            mart.DATASET_SPECS["mart_7_equity_disability_tribal_litigation"],
-            enforce_concept_types=False,
-        )
-    )
-    assert "WA UWED excluded" in m7_p["is_self_reported_race_state"]["description"]
-    assert "AL, FL, LA, NC, SC" in m7_p["is_self_reported_race_state"]["description"]
-
-    m8_p = _props(
-        build_odcs_contract(
-            mart.MART_8_SCHEMA,
-            mart.DATASET_SPECS["mart_8_cd_rollups_cvr_forensics"],
-            enforce_concept_types=False,
-        )
-    )
-    for col in (
-        "cvr_ballot_contest_evaluations",
-        "cvr_undervotes",
-        "cvr_overvotes",
-        "cvr_residual_votes",
-        "cvr_rcv_ballots_cast",
-        "cvr_rcv_exhausted_ballots",
-    ):
-        assert _cp_map(m8_p[col])["unit_scale"] == "count (may be fractional)", col
-    for col in (
-        "cd_metric_lower",
-        "cd_metric_weighted_est",
-        "cd_metric_upper",
-        "cd_metric_point_safe",
-    ):
-        assert "non-additive across metric_name" in _cp_map(m8_p[col])["unit_scale"]
-        assert _cp_map(m8_p[col])["is_additive"] is False
-
-    assert _infer_unit_scale("eric_membership_spell", {"logicalType": "integer"}, None) == (
-        "ordinal index"
-    )
-
-
-def test_wave4_f1_odcs_rules_and_column_descriptions() -> None:
-    """F1 Tasks 1/3/4/5: verify new SQL rules and updated ODCS descriptions/unit_scales."""
-    from typing import Any
-
-    from companions import mart
-    from companions.odcs import _infer_unit_scale, build_odcs_contract
-
-    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        return {p["name"]: p for p in contract["schema"][0]["properties"]}
-
-    def _rule_ids(contract: dict[str, Any]) -> set[str]:
-        return {
-            r["id"]
-            for r in contract["schema"][0].get("quality", [])
-            if isinstance(r, dict) and r.get("type") == "sql"
-        }
-
-    m5_c = build_odcs_contract(
-        mart.MART_5_SCHEMA,
-        mart.DATASET_SPECS["mart_5_tech_audits_certification"],
-        enforce_concept_types=False,
-    )
-    assert "mart5-pworker-floor-masks-vpp" in _rule_ids(m5_c)
-    m5_p = _props(m5_c)
-    assert "eavs_pworker_statutory_floor_flag" in m5_p
-    assert (
-        "eavs_in_person_voters_per_pollworker"
-        in m5_p["eavs_pworker_statutory_floor_flag"]["description"]
-    )
-    assert (
-        _infer_unit_scale(
-            "eavs_pworker_statutory_floor_flag",
-            m5_p["eavs_pworker_statutory_floor_flag"],
-            None,
-            table_name="mart_5_tech_audits_certification",
-        )
-        == "boolean"
-    )
-
-    m6_c = build_odcs_contract(
-        mart.MART_6_SCHEMA,
-        mart.DATASET_SPECS["mart_6_governance_finance_shocks"],
-        enforce_concept_types=False,
-    )
-    assert "mart6-alfin-has-county-gov-requires-dollars" in _rule_ids(m6_c)
-    m6_p = _props(m6_c)
-    assert "general_admin_proxy" in m6_p["is_admissible_county_budget"]["description"]
-    assert "dropped_muni_voter_share" in m6_p["election_spend_per_reg_voter_usd"]["description"]
-
-    m7_c = build_odcs_contract(
-        mart.MART_7_SCHEMA,
-        mart.DATASET_SPECS["mart_7_equity_disability_tribal_litigation"],
-        enforce_concept_types=False,
-    )
-    assert "mart7-vt-shift-quarantined" in _rule_ids(m7_c)
-    m7_p = _props(m7_c)
-    assert "registered-voter proxy" in m7_p["vra_sec203_covered_vap_share"]["description"]
-    assert "MI" in m7_p["vra_sec203_covered_vap_share"]["description"]

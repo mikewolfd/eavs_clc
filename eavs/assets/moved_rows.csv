@@ -1,8 +1,15 @@
 eavs_row_id,numbers_are_on,columns
 2004|CT|0900387000|WINDSOR TOWN|1,2004|CT|0900387070|WINDSOR LOCKS TOWN|1,regist_*;mail_*;pworker_*;turnout_*
 2004|CT|0900387070|WINDSOR LOCKS TOWN|1,2004|CT|0900387000|WINDSOR TOWN|1,regist_*;mail_*;pworker_*;turnout_*
+2004|CT|0900387000|WINDSOR TOWN|1,2004|CT|0900387070|WINDSOR LOCKS TOWN|1,pollplace_tot
+2004|CT|0900387070|WINDSOR LOCKS TOWN|1,2004|CT|0900387000|WINDSOR TOWN|1,pollplace_tot
 2004|ME|2301955225|OLD ORCHARD BEACH|1,2004|ME|2303155085|OLD TOWN|1,mail_*;pworker_*
 2004|ME|2303155085|OLD TOWN|1,2004|ME|2301955225|OLD ORCHARD BEACH|1,mail_*;pworker_*
+2004|MI|2615100000|SANILAC COUNTY|1,2004|MI|2614700000|ST. CLAIR COUNTY|1,pollplace_tot
+2004|MI|2615300000|SCHOOLCRAFT COUNTY|1,2004|MI|2614900000|ST. JOSEPH COUNTY|1,pollplace_tot
+2004|MI|2615500000|SHIAWASSEE COUNTY|1,2004|MI|2615100000|SANILAC COUNTY|1,pollplace_tot
+2004|MI|2614700000|ST. CLAIR COUNTY|1,2004|MI|2615300000|SCHOOLCRAFT COUNTY|1,pollplace_tot
+2004|MI|2614900000|ST. JOSEPH COUNTY|1,2004|MI|2615500000|SHIAWASSEE COUNTY|1,pollplace_tot
 2004|MT|3005500000|MCCONE COUNTY|1,2004|MT|3005700000|MADISON COUNTY|1,mail_count
 2004|MT|3005700000|MADISON COUNTY|1,2004|MT|3005500000|MCCONE COUNTY|1,mail_count
 2006|MN|2708500000|MCLEOD COUNTY|1,2006|MN|2708700000|MAHNOMEN COUNTY|1,turnout_*
@@ -16,6 +23,111 @@ eavs_row_id,numbers_are_on,columns
 2008|CT|0900387000|WINDSOR TOWN|1,2008|CT|0900387070|WINDSOR LOCKS TOWN|1,mail_*;pworker_*
 2008|CT|0900387070|WINDSOR LOCKS TOWN|1,2008|CT|0900387000|WINDSOR TOWN|1,mail_*;pworker_*
 2008|CT|0900969640|SOUTHBURY TOWN|1,2008|CT|0900371390|SOUTH WINDSOR TOWN|1,pollplace_*;pworker_*
+2008|CT|0900387000|WINDSOR TOWN|1,2008|CT|0900387070|WINDSOR LOCKS TOWN|1,pollplace_*;prov_tot;prov_countfull;prov_rej
+2008|CT|0900387070|WINDSOR LOCKS TOWN|1,2008|CT|0900387000|WINDSOR TOWN|1,pollplace_*;prov_tot;prov_countfull;prov_rej
+2008|CT|0901337910|HEBRON TOWN|1,2008|CT|0900540290|KENT TOWN|1,precinct_tot
+2008|CT|0900540290|KENT TOWN|1,2008|CT|0901540500|KILLINGLY TOWN|1,precinct_tot
+2008|CT|0901540500|KILLINGLY TOWN|1,2008|CT|0900740710|KILLINGWORTH TOWN|1,precinct_tot
+2008|CT|0900740710|KILLINGWORTH TOWN|1,2008|CT|0901142390|LEBANON TOWN|1,precinct_tot
+2008|CT|0901142390|LEBANON TOWN|1,2008|CT|0901142600|LEDYARD TOWN|1,precinct_tot
+2008|CT|0901142600|LEDYARD TOWN|1,2008|CT|0901143230|LISBON TOWN|1,precinct_tot
+2008|CT|0901143230|LISBON TOWN|1,2008|CT|0900543370|LITCHFIELD TOWN|1,precinct_tot
+2008|CT|0900543370|LITCHFIELD TOWN|1,2008|CT|0901144210|LYME TOWN|1,precinct_tot
+2008|CT|0901144210|LYME TOWN|1,2008|CT|0900944560|MADISON TOWN|1,precinct_tot
+2008|CT|0900944560|MADISON TOWN|1,2008|CT|0900344700|MANCHESTER TOWN|1,precinct_tot
+2008|CT|0900344700|MANCHESTER TOWN|1,2008|CT|0901344910|MANSFIELD TOWN|1,precinct_tot
+2008|CT|0901344910|MANSFIELD TOWN|1,2008|CT|0900345820|MARLBOROUGH TOWN|1,precinct_tot
+2008|CT|0900345820|MARLBOROUGH TOWN|1,2008|CT|0900946520|MERIDEN TOWN|1,precinct_tot
+2008|CT|0900946520|MERIDEN TOWN|1,2008|CT|0900946940|MIDDLEBURY TOWN|1,precinct_tot
+2008|CT|0900946940|MIDDLEBURY TOWN|1,2008|CT|0900747080|MIDDLEFIELD TOWN|1,precinct_tot
+2008|CT|0900747080|MIDDLEFIELD TOWN|1,2008|CT|0900747360|MIDDLETOWN TOWN|1,precinct_tot
+2008|CT|0900747360|MIDDLETOWN TOWN|1,2008|CT|0900947535|MILFORD TOWN|1,precinct_tot
+2008|CT|0900947535|MILFORD TOWN|1,2008|CT|0900148620|MONROE TOWN|1,precinct_tot
+2008|CT|0900148620|MONROE TOWN|1,2008|CT|0901148900|MONTVILLE TOWN|1,precinct_tot
+2008|CT|0901148900|MONTVILLE TOWN|1,2008|CT|0900549460|MORRIS TOWN|1,precinct_tot
+2008|CT|0900549460|MORRIS TOWN|1,2008|CT|0900949950|NAUGATUCK TOWN|1,precinct_tot
+2008|CT|0900949950|NAUGATUCK TOWN|1,2008|CT|0900350440|NEW BRITAIN TOWN|1,precinct_tot
+2008|CT|0900350440|NEW BRITAIN TOWN|1,2008|CT|0900150580|NEW CANAAN TOWN|1,precinct_tot
+2008|CT|0900150580|NEW CANAAN TOWN|1,2008|CT|0900150860|NEW FAIRFIELD TOWN|1,precinct_tot
+2008|CT|0900150860|NEW FAIRFIELD TOWN|1,2008|CT|0900551350|NEW HARTFORD TOWN|1,precinct_tot
+2008|CT|0900551350|NEW HARTFORD TOWN|1,2008|CT|0900952070|NEW HAVEN TOWN|1,precinct_tot
+2008|CT|0900952070|NEW HAVEN TOWN|1,2008|CT|0901152350|NEW LONDON TOWN|1,precinct_tot
+2008|CT|0900352140|NEWINGTON TOWN|1,2008|CT|0900552630|NEW MILFORD TOWN|1,precinct_tot
+2008|CT|0901152350|NEW LONDON TOWN|1,2008|CT|0900352140|NEWINGTON TOWN|1,precinct_tot
+2008|CT|0900552630|NEW MILFORD TOWN|1,2008|CT|0900152980|NEWTOWN TOWN|1,precinct_tot
+2008|CT|0900152980|NEWTOWN TOWN|1,2008|CT|0900553470|NORFOLK TOWN|1,precinct_tot
+2008|CT|0900553470|NORFOLK TOWN|1,2008|CT|0900953890|NORTH BRANFORD TOWN|1,precinct_tot
+2008|CT|0900953890|NORTH BRANFORD TOWN|1,2008|CT|0900554030|NORTH CANAAN TOWN|1,precinct_tot
+2008|CT|0900554030|NORTH CANAAN TOWN|1,2008|CT|0900954870|NORTH HAVEN TOWN|1,precinct_tot
+2008|CT|0900954870|NORTH HAVEN TOWN|1,2008|CT|0901155500|NORTH STONINGTON TOWN|1,precinct_tot
+2008|CT|0901155500|NORTH STONINGTON TOWN|1,2008|CT|0900156060|NORWALK TOWN|1,precinct_tot
+2008|CT|0900156060|NORWALK TOWN|1,2008|CT|0901156270|NORWICH TOWN|1,precinct_tot
+2008|CT|0901156270|NORWICH TOWN|1,2008|CT|0901157040|OLD LYME TOWN|1,precinct_tot
+2008|CT|0901157040|OLD LYME TOWN|1,2008|CT|0900757320|OLD SAYBROOK TOWN|1,precinct_tot
+2008|CT|0900757320|OLD SAYBROOK TOWN|1,2008|CT|0900957600|ORANGE TOWN|1,precinct_tot
+2008|CT|0900957600|ORANGE TOWN|1,2008|CT|0900958300|OXFORD TOWN|1,precinct_tot
+2008|CT|0900958300|OXFORD TOWN|1,2008|CT|0901559980|PLAINFIELD TOWN|1,precinct_tot
+2008|CT|0901559980|PLAINFIELD TOWN|1,2008|CT|0900360120|PLAINVILLE TOWN|1,precinct_tot
+2008|CT|0900360120|PLAINVILLE TOWN|1,2008|CT|0900560750|PLYMOUTH TOWN|1,precinct_tot
+2008|CT|0900560750|PLYMOUTH TOWN|1,2008|CT|0901561030|POMFRET TOWN|1,precinct_tot
+2008|CT|0901561030|POMFRET TOWN|1,2008|CT|0900761800|PORTLAND TOWN|1,precinct_tot
+2008|CT|0900761800|PORTLAND TOWN|1,2008|CT|0901162150|PRESTON TOWN|1,precinct_tot
+2008|CT|0901162150|PRESTON TOWN|1,2008|CT|0900962290|PROSPECT TOWN|1,precinct_tot
+2008|CT|0900962290|PROSPECT TOWN|1,2008|CT|0901562710|PUTNAM TOWN|1,precinct_tot
+2008|CT|0901562710|PUTNAM TOWN|1,2008|CT|0900163480|REDDING TOWN|1,precinct_tot
+2008|CT|0900163480|REDDING TOWN|1,2008|CT|0900163970|RIDGEFIELD TOWN|1,precinct_tot
+2008|CT|0900163970|RIDGEFIELD TOWN|1,2008|CT|0900365370|ROCKY HILL TOWN|1,precinct_tot
+2008|CT|0900365370|ROCKY HILL TOWN|1,2008|CT|0900565930|ROXBURY TOWN|1,precinct_tot
+2008|CT|0900565930|ROXBURY TOWN|1,2008|CT|0901166210|SALEM TOWN|1,precinct_tot
+2008|CT|0901166210|SALEM TOWN|1,2008|CT|0900566420|SALISBURY TOWN|1,precinct_tot
+2008|CT|0900566420|SALISBURY TOWN|1,2008|CT|0901567400|SCOTLAND TOWN|1,precinct_tot
+2008|CT|0901567400|SCOTLAND TOWN|1,2008|CT|0900967610|SEYMOUR TOWN|1,precinct_tot
+2008|CT|0900967610|SEYMOUR TOWN|1,2008|CT|0900567960|SHARON TOWN|1,precinct_tot
+2008|CT|0900567960|SHARON TOWN|1,2008|CT|0900168170|SHELTON TOWN|1,precinct_tot
+2008|CT|0900168170|SHELTON TOWN|1,2008|CT|0900168310|SHERMAN TOWN|1,precinct_tot
+2008|CT|0900168310|SHERMAN TOWN|1,2008|CT|0900368940|SIMSBURY TOWN|1,precinct_tot
+2008|CT|0900368940|SIMSBURY TOWN|1,2008|CT|0901369220|SOMERS TOWN|1,precinct_tot
+2008|CT|0901369220|SOMERS TOWN|1,2008|CT|0900371390|SOUTH WINDSOR TOWN|1,precinct_tot
+2008|CT|0900969640|SOUTHBURY TOWN|1,2008|CT|0900969640|SOUTHBURY TOWN|1,precinct_tot
+2008|CT|0900370550|SOUTHINGTON TOWN|1,2008|CT|0900370550|SOUTHINGTON TOWN|1,precinct_tot
+2008|CT|0900371390|SOUTH WINDSOR TOWN|1,2008|CT|0901171670|SPRAGUE TOWN|1,precinct_tot
+2008|CT|0901171670|SPRAGUE TOWN|1,2008|CT|0901372090|STAFFORD TOWN|1,precinct_tot
+2008|CT|0901372090|STAFFORD TOWN|1,2008|CT|0900173070|STAMFORD TOWN|1,precinct_tot
+2008|CT|0900173070|STAMFORD TOWN|1,2008|CT|0901573420|STERLING TOWN|1,precinct_tot
+2008|CT|0901573420|STERLING TOWN|1,2008|CT|0901173770|STONINGTON TOWN|1,precinct_tot
+2008|CT|0901173770|STONINGTON TOWN|1,2008|CT|0900174190|STRATFORD TOWN|1,precinct_tot
+2008|CT|0900174190|STRATFORD TOWN|1,2008|CT|0900374540|SUFFIELD TOWN|1,precinct_tot
+2008|CT|0900374540|SUFFIELD TOWN|1,2008|CT|0900575730|THOMASTON TOWN|1,precinct_tot
+2008|CT|0900575730|THOMASTON TOWN|1,2008|CT|0901575870|THOMPSON TOWN|1,precinct_tot
+2008|CT|0901575870|THOMPSON TOWN|1,2008|CT|0901376290|TOLLAND TOWN|1,precinct_tot
+2008|CT|0901376290|TOLLAND TOWN|1,2008|CT|0900576570|TORRINGTON TOWN|1,precinct_tot
+2008|CT|0900576570|TORRINGTON TOWN|1,2008|CT|0900177200|TRUMBULL TOWN|1,precinct_tot
+2008|CT|0900177200|TRUMBULL TOWN|1,2008|CT|0901377830|UNION TOWN|1,precinct_tot
+2008|CT|0901377830|UNION TOWN|1,2008|CT|0901378250|VERNON TOWN|1,precinct_tot
+2008|CT|0901378250|VERNON TOWN|1,2008|CT|0901178600|VOLUNTOWN TOWN|1,precinct_tot
+2008|CT|0901178600|VOLUNTOWN TOWN|1,2008|CT|0900978740|WALLINGFORD TOWN|1,precinct_tot
+2008|CT|0900978740|WALLINGFORD TOWN|1,2008|CT|0900579510|WARREN TOWN|1,precinct_tot
+2008|CT|0900579510|WARREN TOWN|1,2008|CT|0900579720|WASHINGTON TOWN|1,precinct_tot
+2008|CT|0900579720|WASHINGTON TOWN|1,2008|CT|0900980070|WATERBURY TOWN|1,precinct_tot
+2008|CT|0900980070|WATERBURY TOWN|1,2008|CT|0901180280|WATERFORD TOWN|1,precinct_tot
+2008|CT|0901180280|WATERFORD TOWN|1,2008|CT|0900580490|WATERTOWN TOWN|1,precinct_tot
+2008|CT|0900580490|WATERTOWN TOWN|1,2008|CT|0900382590|WEST HARTFORD TOWN|1,precinct_tot
+2008|CT|0900781680|WESTBROOK TOWN|1,2008|CT|0900982870|WEST HAVEN TOWN|1,precinct_tot
+2008|CT|0900382590|WEST HARTFORD TOWN|1,2008|CT|0900781680|WESTBROOK TOWN|1,precinct_tot
+2008|CT|0900982870|WEST HAVEN TOWN|1,2008|CT|0900183430|WESTON TOWN|1,precinct_tot
+2008|CT|0900183430|WESTON TOWN|1,2008|CT|0900183500|WESTPORT TOWN|1,precinct_tot
+2008|CT|0900183500|WESTPORT TOWN|1,2008|CT|0900384900|WETHERSFIELD TOWN|1,precinct_tot
+2008|CT|0900384900|WETHERSFIELD TOWN|1,2008|CT|0901385950|WILLINGTON TOWN|1,precinct_tot
+2008|CT|0901385950|WILLINGTON TOWN|1,2008|CT|0900186370|WILTON TOWN|1,precinct_tot
+2008|CT|0900186370|WILTON TOWN|1,2008|CT|0900586440|WINCHESTER TOWN|1,precinct_tot
+2008|CT|0900586440|WINCHESTER TOWN|1,2008|CT|0901586790|WINDHAM TOWN|1,precinct_tot
+2008|CT|0901586790|WINDHAM TOWN|1,2008|CT|0900387070|WINDSOR LOCKS TOWN|1,precinct_tot
+2008|CT|0900387000|WINDSOR TOWN|1,2008|CT|0900387000|WINDSOR TOWN|1,precinct_tot
+2008|CT|0900387070|WINDSOR LOCKS TOWN|1,2008|CT|0900987560|WOLCOTT TOWN|1,precinct_tot
+2008|CT|0900987560|WOLCOTT TOWN|1,2008|CT|0900987700|WOODBRIDGE TOWN|1,precinct_tot
+2008|CT|0900987700|WOODBRIDGE TOWN|1,2008|CT|0900587910|WOODBURY TOWN|1,precinct_tot
+2008|CT|0900587910|WOODBURY TOWN|1,2008|CT|0901588190|WOODSTOCK TOWN|1,precinct_tot
+2008|CT|0901588190|WOODSTOCK TOWN|1,,precinct_tot
 2008|FL|1210900000|ST. JOHNS COUNTY|1,2008|FL|1211500000|SARASOTA COUNTY|1,regist_*
 2008|FL|1211100000|ST. LUCIE COUNTY|1,2008|FL|1211700000|SEMINOLE COUNTY|1,regist_*
 2008|FL|1211300000|SANTA ROSA COUNTY|1,2008|FL|1210900000|ST. JOHNS COUNTY|1,regist_*
@@ -68,8 +180,10 @@ eavs_row_id,numbers_are_on,columns
 2010|KY|2115500000|MARION COUNTY|1,2010|KY|2116100000|MASON COUNTY|1,pworker_*
 2010|KY|2115700000|MARSHALL COUNTY|1,2010|KY|2114500000|MCCRACKEN COUNTY|1,pworker_*
 2010|KY|2116100000|MASON COUNTY|1,2010|KY|2114900000|MCLEAN COUNTY|1,pworker_*
-2010|MD|2403700000|ST. MARYS COUNTY|1,2010|MD|2403900000|SOMERSET COUNTY|1,precinct_*;pollplace_*
-2010|MD|2403900000|SOMERSET COUNTY|1,2010|MD|2403700000|ST. MARYS COUNTY|1,precinct_*;pollplace_*
+2010|MD|2403700000|ST. MARYS COUNTY|1,2010|MD|2403900000|SOMERSET COUNTY|1,precinct_*;pollplace_*;!precinct_tot
+2010|MD|2403900000|SOMERSET COUNTY|1,2010|MD|2403700000|ST. MARYS COUNTY|1,precinct_*;pollplace_*;!precinct_tot
+2010|MD|2403700000|ST. MARYS COUNTY|1,2010|MD|2403900000|SOMERSET COUNTY|1,turnout_ev
+2010|MD|2403900000|SOMERSET COUNTY|1,2010|MD|2403700000|ST. MARYS COUNTY|1,turnout_ev
 2010|MI|2614700000|ST. CLAIR COUNTY|1,2010|MI|2615100000|SANILAC COUNTY|1,precinct_*;pollplace_*
 2010|MI|2614900000|ST. JOSEPH COUNTY|1,2010|MI|2615300000|SCHOOLCRAFT COUNTY|1,precinct_*;pollplace_*
 2010|MI|2615100000|SANILAC COUNTY|1,2010|MI|2615500000|SHIAWASSEE COUNTY|1,precinct_*;pollplace_*
@@ -104,11 +218,28 @@ eavs_row_id,numbers_are_on,columns
 2012|CT|0901123400|EAST LYME TOWN|1,2012|CT|0900324800|EAST WINDSOR TOWN|1,precinct_*;pollplace_*;pworker_*
 2012|CT|0901152350|NEW LONDON TOWN|1,2012|CT|0900552630|NEW MILFORD TOWN|1,precinct_*;pollplace_*;pworker_*
 2012|CT|0901521860|EASTFORD TOWN|1,2012|CT|0900322070|EAST GRANBY TOWN|1,precinct_*;pollplace_*;pworker_*
+2012|CT|0901521860|EASTFORD TOWN|1,2012|CT|0900322070|EAST GRANBY TOWN|1,regist_inctv
+2012|CT|0900322070|EAST GRANBY TOWN|1,2012|CT|0900722280|EAST HADDAM TOWN|1,regist_inctv
+2012|CT|0900722280|EAST HADDAM TOWN|1,2012|CT|0900722490|EAST HAMPTON TOWN|1,regist_inctv
+2012|CT|0900722490|EAST HAMPTON TOWN|1,2012|CT|0900322630|EAST HARTFORD TOWN|1,regist_inctv
+2012|CT|0900322630|EAST HARTFORD TOWN|1,2012|CT|0900922910|EAST HAVEN TOWN|1,regist_inctv
+2012|CT|0900922910|EAST HAVEN TOWN|1,2012|CT|0901123400|EAST LYME TOWN|1,regist_inctv
+2012|CT|0901123400|EAST LYME TOWN|1,2012|CT|0900324800|EAST WINDSOR TOWN|1,regist_inctv
+2012|CT|0900123890|EASTON TOWN|1,2012|CT|0901521860|EASTFORD TOWN|1,regist_inctv
+2012|CT|0900324800|EAST WINDSOR TOWN|1,2012|CT|0900123890|EASTON TOWN|1,regist_inctv
+2012|CT|0900781680|WESTBROOK TOWN|1,2012|CT|0900382590|WEST HARTFORD TOWN|1,regist_inctv
+2012|CT|0900382590|WEST HARTFORD TOWN|1,2012|CT|0900982870|WEST HAVEN TOWN|1,regist_inctv
+2012|CT|0900982870|WEST HAVEN TOWN|1,2012|CT|0900781680|WESTBROOK TOWN|1,regist_inctv
 2012|GA|1318900000|MCDUFFIE COUNTY|1,2012|GA|1319500000|MADISON COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
 2012|GA|1319100000|MCINTOSH COUNTY|1,2012|GA|1319700000|MARION COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
 2012|GA|1319300000|MACON COUNTY|1,2012|GA|1318900000|MCDUFFIE COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
 2012|GA|1319500000|MADISON COUNTY|1,2012|GA|1319100000|MCINTOSH COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
 2012|GA|1319700000|MARION COUNTY|1,2012|GA|1319300000|MACON COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2012|GA|1319300000|MACON COUNTY|1,2012|GA|1318900000|MCDUFFIE COUNTY|1,regist_actv;regist_inctv
+2012|GA|1319500000|MADISON COUNTY|1,2012|GA|1319100000|MCINTOSH COUNTY|1,regist_actv;regist_inctv
+2012|GA|1319700000|MARION COUNTY|1,2012|GA|1319300000|MACON COUNTY|1,regist_actv;regist_inctv
+2012|GA|1318900000|MCDUFFIE COUNTY|1,2012|GA|1319500000|MADISON COUNTY|1,regist_actv;regist_inctv
+2012|GA|1319100000|MCINTOSH COUNTY|1,2012|GA|1319700000|MARION COUNTY|1,regist_actv;regist_inctv
 2012|ME|2300305385|BLAINE|1,2012|ME|NA|BENEDICTA TOWNSHIP|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
 2012|ME|2300307065|BRIDGEWATER|1,2012|ME|2300305385|BLAINE|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
 2012|ME|2300310565|CARIBOU|1,2012|ME|2300307065|BRIDGEWATER|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
@@ -865,12 +996,16 @@ eavs_row_id,numbers_are_on,columns
 2012|SC|4506500000|MCCORMICK COUNTY|1,2012|SC|4506700000|MARION COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
 2012|SC|4506700000|MARION COUNTY|1,2012|SC|4506900000|MARLBORO COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
 2012|SC|4506900000|MARLBORO COUNTY|1,2012|SC|4506500000|MCCORMICK COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
-2012|TX|4813900000|ELLIS COUNTY|1,2012|TX|4814100000|EL PASO COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;precinct_*;pollplace_*;prov_*;provrsn_*
-2012|TX|4814100000|EL PASO COUNTY|1,2012|TX|4813900000|ELLIS COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;precinct_*;pollplace_*;prov_*;provrsn_*
-2012|TX|4827700000|LAMAR COUNTY|1,2012|TX|4828300000|LA SALLE COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov
-2012|TX|4827900000|LAMB COUNTY|1,2012|TX|4827700000|LAMAR COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov
-2012|TX|4828100000|LAMPASAS COUNTY|1,2012|TX|4827900000|LAMB COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov
-2012|TX|4828300000|LA SALLE COUNTY|1,2012|TX|4828100000|LAMPASAS COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov
+2012|TX|4813900000|ELLIS COUNTY|1,2012|TX|4814100000|EL PASO COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;precinct_*;pollplace_*;prov_*;provrsn_*;!regdup_*;!pollplace_ed_*;!pollplace_ev_*
+2012|TX|4814100000|EL PASO COUNTY|1,2012|TX|4813900000|ELLIS COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;precinct_*;pollplace_*;prov_*;provrsn_*;!regdup_*;!pollplace_ed_*;!pollplace_ev_*
+2012|TX|4827700000|LAMAR COUNTY|1,2012|TX|4828300000|LA SALLE COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov;!prov_rej_tot;!prov_rej_wrongprecinct
+2012|TX|4827900000|LAMB COUNTY|1,2012|TX|4827700000|LAMAR COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov;!prov_rej_tot;!prov_rej_wrongprecinct
+2012|TX|4828100000|LAMPASAS COUNTY|1,2012|TX|4827900000|LAMB COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov;!prov_rej_tot;!prov_rej_wrongprecinct
+2012|TX|4828300000|LA SALLE COUNTY|1,2012|TX|4828100000|LAMPASAS COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;prov_*;provrsn_*;turnout_tot;turnout_prov;!prov_rej_tot;!prov_rej_wrongprecinct
+2012|TX|4827700000|LAMAR COUNTY|1,2012|TX|4828300000|LA SALLE COUNTY|1,precinct_tot
+2012|TX|4827900000|LAMB COUNTY|1,2012|TX|4827700000|LAMAR COUNTY|1,precinct_tot
+2012|TX|4828100000|LAMPASAS COUNTY|1,2012|TX|4827900000|LAMB COUNTY|1,precinct_tot
+2012|TX|4828300000|LA SALLE COUNTY|1,2012|TX|4828100000|LAMPASAS COUNTY|1,precinct_tot
 2014|CT|0900123890|EASTON TOWN|1,2014|CT|0901521860|EASTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
 2014|CT|0900322070|EAST GRANBY TOWN|1,2014|CT|0900722280|EAST HADDAM TOWN|1,precinct_*;pollplace_*;pworker_*
 2014|CT|0900322630|EAST HARTFORD TOWN|1,2014|CT|0900922910|EAST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
@@ -894,9 +1029,9 @@ eavs_row_id,numbers_are_on,columns
 2014|GA|1319300000|MACON COUNTY|1,2014|GA|1318900000|MCDUFFIE COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
 2014|GA|1319500000|MADISON COUNTY|1,2014|GA|1319100000|MCINTOSH COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
 2014|GA|1319700000|MARION COUNTY|1,2014|GA|1319300000|MACON COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
-2014|KY|2114500000|MCCRACKEN COUNTY|1,2014|KY|2115100000|MADISON COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
-2014|KY|2115100000|MADISON COUNTY|1,2014|KY|2115700000|MARSHALL COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
-2014|KY|2115700000|MARSHALL COUNTY|1,2014|KY|2114500000|MCCRACKEN COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2014|KY|2114500000|MCCRACKEN COUNTY|1,2014|KY|2115100000|MADISON COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;!rej_*
+2014|KY|2115100000|MADISON COUNTY|1,2014|KY|2115700000|MARSHALL COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;!rej_*
+2014|KY|2115700000|MARSHALL COUNTY|1,2014|KY|2114500000|MCCRACKEN COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;!rej_*
 2014|LA|2201100000|BEAUREGARD PARISH|1,2014|LA|2201500000|BOSSIER PARISH|1,prov_tot;prov_countfull
 2014|LA|2201300000|BIENVILLE PARISH|1,2014|LA|2201700000|CADDO PARISH|1,prov_tot;prov_countfull
 2014|LA|2201500000|BOSSIER PARISH|1,2014|LA|2201100000|BEAUREGARD PARISH|1,prov_tot;prov_countfull
@@ -908,6 +1043,11 @@ eavs_row_id,numbers_are_on,columns
 2014|MI|2615100000|SANILAC COUNTY|1,2014|MI|2615500000|SHIAWASSEE COUNTY|1,confnotc_*;confrsn_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;pworker_*
 2014|MI|2615300000|SCHOOLCRAFT COUNTY|1,2014|MI|2614700000|ST. CLAIR COUNTY|1,confnotc_*;confrsn_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;pworker_*
 2014|MI|2615500000|SHIAWASSEE COUNTY|1,2014|MI|2614900000|ST. JOSEPH COUNTY|1,confnotc_*;confrsn_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;pworker_*
+2014|MI|2614700000|ST. CLAIR COUNTY|1,2014|MI|2615100000|SANILAC COUNTY|1,turnout_uocava;turnout_mail
+2014|MI|2614900000|ST. JOSEPH COUNTY|1,2014|MI|2615300000|SCHOOLCRAFT COUNTY|1,turnout_uocava;turnout_mail
+2014|MI|2615100000|SANILAC COUNTY|1,2014|MI|2615500000|SHIAWASSEE COUNTY|1,turnout_uocava;turnout_mail
+2014|MI|2615300000|SCHOOLCRAFT COUNTY|1,2014|MI|2614700000|ST. CLAIR COUNTY|1,turnout_uocava;turnout_mail
+2014|MI|2615500000|SHIAWASSEE COUNTY|1,2014|MI|2614900000|ST. JOSEPH COUNTY|1,turnout_uocava;turnout_mail
 2014|OK|4008700000|MCCLAIN COUNTY|1,2014|OK|4009300000|MAJOR COUNTY|1,precinct_*;pollplace_*;pworker_*
 2014|OK|4008900000|MCCURTAIN COUNTY|1,2014|OK|4009500000|MARSHALL COUNTY|1,precinct_*;pollplace_*;pworker_*
 2014|OK|4009100000|MCINTOSH COUNTY|1,2014|OK|4009700000|MAYES COUNTY|1,precinct_*;pollplace_*;pworker_*
@@ -973,41 +1113,53 @@ eavs_row_id,numbers_are_on,columns
 2016|VT|5002763775|SHARON|1,2016|VT|5000165050|SHOREHAM|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*
 2016|VT|5002769550|SPRINGFIELD|1,2016|VT|5000562200|ST. JOHNSBURY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*
 2018|CT|0900123890|EASTON TOWN|1,2018|CT|0901521860|EASTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900123890|EASTON TOWN|1,2018|CT|0901521860|EASTFORD TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900123890|EASTON TOWN|1,2018|CT|0901521860|EASTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900322630|EAST HARTFORD TOWN|1,2018|CT|0900922910|EAST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900322630|EAST HARTFORD TOWN|1,2018|CT|0900922910|EAST HAVEN TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900322630|EAST HARTFORD TOWN|1,2018|CT|0900922910|EAST HAVEN TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900324800|EAST WINDSOR TOWN|1,2018|CT|0900123890|EASTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900324800|EAST WINDSOR TOWN|1,2018|CT|0900123890|EASTON TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900324800|EAST WINDSOR TOWN|1,2018|CT|0900123890|EASTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900352140|NEWINGTON TOWN|1,2018|CT|0901152350|NEW LONDON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900352140|NEWINGTON TOWN|1,2018|CT|0901152350|NEW LONDON TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900352140|NEWINGTON TOWN|1,2018|CT|0901152350|NEW LONDON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900370550|SOUTHINGTON TOWN|1,2018|CT|0900969640|SOUTHBURY TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900370550|SOUTHINGTON TOWN|1,2018|CT|0900969640|SOUTHBURY TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900370550|SOUTHINGTON TOWN|1,2018|CT|0900969640|SOUTHBURY TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900371390|SOUTH WINDSOR TOWN|1,2018|CT|0900370550|SOUTHINGTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900371390|SOUTH WINDSOR TOWN|1,2018|CT|0900370550|SOUTHINGTON TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900371390|SOUTH WINDSOR TOWN|1,2018|CT|0900370550|SOUTHINGTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900382590|WEST HARTFORD TOWN|1,2018|CT|0900982870|WEST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900382590|WEST HARTFORD TOWN|1,2018|CT|0900982870|WEST HAVEN TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900382590|WEST HARTFORD TOWN|1,2018|CT|0900982870|WEST HAVEN TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900552630|NEW MILFORD TOWN|1,2018|CT|0900352140|NEWINGTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900552630|NEW MILFORD TOWN|1,2018|CT|0900352140|NEWINGTON TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900552630|NEW MILFORD TOWN|1,2018|CT|0900352140|NEWINGTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900722490|EAST HAMPTON TOWN|1,2018|CT|0900322630|EAST HARTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900722490|EAST HAMPTON TOWN|1,2018|CT|0900322630|EAST HARTFORD TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900722490|EAST HAMPTON TOWN|1,2018|CT|0900322630|EAST HARTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900781680|WESTBROOK TOWN|1,2018|CT|0900382590|WEST HARTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900781680|WESTBROOK TOWN|1,2018|CT|0900382590|WEST HARTFORD TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900781680|WESTBROOK TOWN|1,2018|CT|0900382590|WEST HARTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900922910|EAST HAVEN TOWN|1,2018|CT|0901123400|EAST LYME TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900922910|EAST HAVEN TOWN|1,2018|CT|0901123400|EAST LYME TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900922910|EAST HAVEN TOWN|1,2018|CT|0901123400|EAST LYME TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900969640|SOUTHBURY TOWN|1,2018|CT|0900371390|SOUTH WINDSOR TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900969640|SOUTHBURY TOWN|1,2018|CT|0900371390|SOUTH WINDSOR TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900969640|SOUTHBURY TOWN|1,2018|CT|0900371390|SOUTH WINDSOR TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900982870|WEST HAVEN TOWN|1,2018|CT|0900781680|WESTBROOK TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900982870|WEST HAVEN TOWN|1,2018|CT|0900781680|WESTBROOK TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0900982870|WEST HAVEN TOWN|1,2018|CT|0900781680|WESTBROOK TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0901123400|EAST LYME TOWN|1,2018|CT|0900324800|EAST WINDSOR TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0901123400|EAST LYME TOWN|1,2018|CT|0900324800|EAST WINDSOR TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0901123400|EAST LYME TOWN|1,2018|CT|0900324800|EAST WINDSOR TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0901152350|NEW LONDON TOWN|1,2018|CT|0900552630|NEW MILFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0901152350|NEW LONDON TOWN|1,2018|CT|0900552630|NEW MILFORD TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0901152350|NEW LONDON TOWN|1,2018|CT|0900552630|NEW MILFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*
+2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
+2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900722490|EAST HAMPTON TOWN|1,2018|CT|0900322630|EAST HARTFORD TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900322630|EAST HARTFORD TOWN|1,2018|CT|0900922910|EAST HAVEN TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900922910|EAST HAVEN TOWN|1,2018|CT|0901123400|EAST LYME TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0901123400|EAST LYME TOWN|1,2018|CT|0900324800|EAST WINDSOR TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900123890|EASTON TOWN|1,2018|CT|0901521860|EASTFORD TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900324800|EAST WINDSOR TOWN|1,2018|CT|0900123890|EASTON TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1
+2018|CT|0900781680|WESTBROOK TOWN|1,2018|CT|0900382590|WEST HARTFORD TOWN|1,remov_moved;remov_death;scanner_count1
+2018|CT|0900382590|WEST HARTFORD TOWN|1,2018|CT|0900982870|WEST HAVEN TOWN|1,remov_moved;remov_death;scanner_count1
+2018|CT|0900982870|WEST HAVEN TOWN|1,2018|CT|0900781680|WESTBROOK TOWN|1,remov_moved;remov_death;scanner_count1
 2018|IL|1700100000|ADAMS COUNTY|1,,turnout_mail
 2018|IL|1700300000|ALEXANDER COUNTY|1,,turnout_mail
 2018|IL|1700500000|BOND COUNTY|1,,turnout_mail
@@ -1120,8 +1272,27 @@ eavs_row_id,numbers_are_on,columns
 2018|IN|1814300000|SCOTT COUNTY|1,2018|IN|1814500000|SHELBY COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
 2018|IN|1814500000|SHELBY COUNTY|1,2018|IN|1814700000|SPENCER COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
 2018|IN|1814700000|SPENCER COUNTY|1,2018|IN|1814100000|ST. JOSEPH COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2018|IN|1814100000|ST. JOSEPH COUNTY|1,2018|IN|1814300000|SCOTT COUNTY|1,remov_novote;precinct_tot;turnout_uocava;turnout_ev
+2018|IN|1814300000|SCOTT COUNTY|1,2018|IN|1814500000|SHELBY COUNTY|1,remov_novote;precinct_tot;turnout_uocava;turnout_ev
+2018|IN|1814500000|SHELBY COUNTY|1,2018|IN|1814700000|SPENCER COUNTY|1,remov_novote;precinct_tot;turnout_uocava;turnout_ev
+2018|IN|1814700000|SPENCER COUNTY|1,2018|IN|1814100000|ST. JOSEPH COUNTY|1,remov_novote;precinct_tot;turnout_uocava;turnout_ev
+2018|KY|2114500000|MCCRACKEN COUNTY|1,2018|KY|2115100000|MADISON COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2114700000|MCCREARY COUNTY|1,2018|KY|2115300000|MAGOFFIN COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2114900000|MCLEAN COUNTY|1,2018|KY|2115500000|MARION COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2115100000|MADISON COUNTY|1,2018|KY|2115700000|MARSHALL COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2115300000|MAGOFFIN COUNTY|1,2018|KY|2115900000|MARTIN COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2115500000|MARION COUNTY|1,2018|KY|2116100000|MASON COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2115700000|MARSHALL COUNTY|1,2018|KY|2114500000|MCCRACKEN COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2115900000|MARTIN COUNTY|1,2018|KY|2114700000|MCCREARY COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
+2018|KY|2116100000|MASON COUNTY|1,2018|KY|2114900000|MCLEAN COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
 2018|MO|2918900000|ST. LOUIS COUNTY|1,2018|MO|2951000000|ST. LOUIS CITY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2018|MO|2951000000|ST. LOUIS CITY|1,2018|MO|2918900000|ST. LOUIS COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
+2018|NY|3609100000|SARATOGA COUNTY|1,2018|NY|3608900000|ST. LAWRENCE COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
+2018|NY|3609300000|SCHENECTADY COUNTY|1,2018|NY|3609100000|SARATOGA COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
+2018|NY|3609500000|SCHOHARIE COUNTY|1,2018|NY|3609300000|SCHENECTADY COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
+2018|NY|3609700000|SCHUYLER COUNTY|1,2018|NY|3609500000|SCHOHARIE COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
+2018|NY|3609900000|SENECA COUNTY|1,2018|NY|3609700000|SCHUYLER COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
+2018|NY|3608900000|ST. LAWRENCE COUNTY|1,2018|NY|3609900000|SENECA COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
 2020|CO|0803900000|ELBERT COUNTY|1,2020|CO|0804100000|EL PASO COUNTY|1,pworker_*
 2020|CO|0804100000|EL PASO COUNTY|1,2020|CO|0803900000|ELBERT COUNTY|1,pworker_*
 2020|CO|0806500000|LAKE COUNTY|1,2020|CO|0806700000|LA PLATA COUNTY|1,pworker_*
@@ -1171,21 +1342,126 @@ eavs_row_id,numbers_are_on,columns
 2020|IL|1722255000|EAST ST. LOUIS CITY|1,2020|IL|1765000000|ROCKFORD CITY|1,sdr_ed
 2020|IL|1728326000|GALESBURG CITY|1,,sdr_ed
 2020|IL|1765000000|ROCKFORD CITY|1,,sdr_ed
+2020|KS|2000100000|ALLEN COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2000300000|ANDERSON COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2000500000|ATCHISON COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2000700000|BARBER COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2000900000|BARTON COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2001100000|BOURBON COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2001300000|BROWN COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2001500000|BUTLER COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2001700000|CHASE COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2001900000|CHAUTAUQUA COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2002100000|CHEROKEE COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2002300000|CHEYENNE COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2002500000|CLARK COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2002700000|CLAY COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2002900000|CLOUD COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2003100000|COFFEY COUNTY|1,,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2003300000|COMANCHE COUNTY|1,2020|KS|2000100000|ALLEN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2003500000|COWLEY COUNTY|1,2020|KS|2000300000|ANDERSON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2003700000|CRAWFORD COUNTY|1,2020|KS|2000500000|ATCHISON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2003900000|DECATUR COUNTY|1,2020|KS|2000700000|BARBER COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2004100000|DICKINSON COUNTY|1,2020|KS|2000900000|BARTON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2004300000|DONIPHAN COUNTY|1,2020|KS|2001100000|BOURBON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2004500000|DOUGLAS COUNTY|1,2020|KS|2001300000|BROWN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2004700000|EDWARDS COUNTY|1,2020|KS|2001500000|BUTLER COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2004900000|ELK COUNTY|1,2020|KS|2001700000|CHASE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2005100000|ELLIS COUNTY|1,2020|KS|2001900000|CHAUTAUQUA COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2005300000|ELLSWORTH COUNTY|1,2020|KS|2002100000|CHEROKEE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2005500000|FINNEY COUNTY|1,2020|KS|2002300000|CHEYENNE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2005700000|FORD COUNTY|1,2020|KS|2002500000|CLARK COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2005900000|FRANKLIN COUNTY|1,2020|KS|2002700000|CLAY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2006100000|GEARY COUNTY|1,2020|KS|2002900000|CLOUD COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2006300000|GOVE COUNTY|1,2020|KS|2003100000|COFFEY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2006500000|GRAHAM COUNTY|1,2020|KS|2003300000|COMANCHE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2006700000|GRANT COUNTY|1,2020|KS|2003500000|COWLEY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2006900000|GRAY COUNTY|1,2020|KS|2003700000|CRAWFORD COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2007100000|GREELEY COUNTY|1,2020|KS|2003900000|DECATUR COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2007300000|GREENWOOD COUNTY|1,2020|KS|2004100000|DICKINSON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2007500000|HAMILTON COUNTY|1,2020|KS|2004300000|DONIPHAN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2007700000|HARPER COUNTY|1,2020|KS|2004500000|DOUGLAS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2007900000|HARVEY COUNTY|1,2020|KS|2004700000|EDWARDS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2008100000|HASKELL COUNTY|1,2020|KS|2004900000|ELK COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2008300000|HODGEMAN COUNTY|1,2020|KS|2005100000|ELLIS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2008500000|JACKSON COUNTY|1,2020|KS|2005300000|ELLSWORTH COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2008700000|JEFFERSON COUNTY|1,2020|KS|2005500000|FINNEY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2008900000|JEWELL COUNTY|1,2020|KS|2005700000|FORD COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2009100000|JOHNSON COUNTY|1,2020|KS|2005900000|FRANKLIN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2009300000|KEARNY COUNTY|1,2020|KS|2006100000|GEARY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2009500000|KINGMAN COUNTY|1,2020|KS|2006300000|GOVE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2009700000|KIOWA COUNTY|1,2020|KS|2006500000|GRAHAM COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2009900000|LABETTE COUNTY|1,2020|KS|2006700000|GRANT COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2010100000|LANE COUNTY|1,2020|KS|2006900000|GRAY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2010300000|LEAVENWORTH COUNTY|1,2020|KS|2007100000|GREELEY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2010500000|LINCOLN COUNTY|1,2020|KS|2007300000|GREENWOOD COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2010700000|LINN COUNTY|1,2020|KS|2007500000|HAMILTON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2010900000|LOGAN COUNTY|1,2020|KS|2007700000|HARPER COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2011100000|LYON COUNTY|1,2020|KS|2007900000|HARVEY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2011300000|MCPHERSON COUNTY|1,2020|KS|2008100000|HASKELL COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2011500000|MARION COUNTY|1,2020|KS|2008300000|HODGEMAN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2011700000|MARSHALL COUNTY|1,2020|KS|2008500000|JACKSON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2011900000|MEADE COUNTY|1,2020|KS|2008700000|JEFFERSON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2012100000|MIAMI COUNTY|1,2020|KS|2008900000|JEWELL COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2012300000|MITCHELL COUNTY|1,2020|KS|2009100000|JOHNSON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2012500000|MONTGOMERY COUNTY|1,2020|KS|2009300000|KEARNY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2012700000|MORRIS COUNTY|1,2020|KS|2009500000|KINGMAN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2012900000|MORTON COUNTY|1,2020|KS|2009700000|KIOWA COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2013100000|NEMAHA COUNTY|1,2020|KS|2009900000|LABETTE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2013300000|NEOSHO COUNTY|1,2020|KS|2010100000|LANE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2013500000|NESS COUNTY|1,2020|KS|2010300000|LEAVENWORTH COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2013700000|NORTON COUNTY|1,2020|KS|2010500000|LINCOLN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2013900000|OSAGE COUNTY|1,2020|KS|2010700000|LINN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2014100000|OSBORNE COUNTY|1,2020|KS|2010900000|LOGAN COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2014300000|OTTAWA COUNTY|1,2020|KS|2011100000|LYON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2014500000|PAWNEE COUNTY|1,2020|KS|2011300000|MCPHERSON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2014700000|PHILLIPS COUNTY|1,2020|KS|2011500000|MARION COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2014900000|POTTAWATOMIE COUNTY|1,2020|KS|2011700000|MARSHALL COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2015100000|PRATT COUNTY|1,2020|KS|2011900000|MEADE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2015300000|RAWLINS COUNTY|1,2020|KS|2012100000|MIAMI COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2015500000|RENO COUNTY|1,2020|KS|2012300000|MITCHELL COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2015700000|REPUBLIC COUNTY|1,2020|KS|2012500000|MONTGOMERY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2015900000|RICE COUNTY|1,2020|KS|2012700000|MORRIS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2016100000|RILEY COUNTY|1,2020|KS|2012900000|MORTON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2016300000|ROOKS COUNTY|1,2020|KS|2013100000|NEMAHA COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2016500000|RUSH COUNTY|1,2020|KS|2013300000|NEOSHO COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2016700000|RUSSELL COUNTY|1,2020|KS|2013500000|NESS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2016900000|SALINE COUNTY|1,2020|KS|2013700000|NORTON COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2017100000|SCOTT COUNTY|1,2020|KS|2013900000|OSAGE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2017300000|SEDGWICK COUNTY|1,2020|KS|2014100000|OSBORNE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2017500000|SEWARD COUNTY|1,2020|KS|2014300000|OTTAWA COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2017700000|SHAWNEE COUNTY|1,2020|KS|2014500000|PAWNEE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2017900000|SHERIDAN COUNTY|1,2020|KS|2014700000|PHILLIPS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2018100000|SHERMAN COUNTY|1,2020|KS|2014900000|POTTAWATOMIE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2018300000|SMITH COUNTY|1,2020|KS|2015100000|PRATT COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2018500000|STAFFORD COUNTY|1,2020|KS|2015300000|RAWLINS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2018700000|STANTON COUNTY|1,2020|KS|2015500000|RENO COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2018900000|STEVENS COUNTY|1,2020|KS|2015700000|REPUBLIC COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2019100000|SUMNER COUNTY|1,2020|KS|2015900000|RICE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2019300000|THOMAS COUNTY|1,2020|KS|2016100000|RILEY COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2019500000|TREGO COUNTY|1,2020|KS|2016300000|ROOKS COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2019700000|WABAUNSEE COUNTY|1,2020|KS|2016500000|RUSH COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2019900000|WALLACE COUNTY|1,2020|KS|2016700000|RUSSELL COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2020100000|WASHINGTON COUNTY|1,2020|KS|2016900000|SALINE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2020300000|WICHITA COUNTY|1,2020|KS|2017100000|SCOTT COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2020500000|WILSON COUNTY|1,2020|KS|2017300000|SEDGWICK COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2020700000|WOODSON COUNTY|1,2020|KS|2017500000|SEWARD COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2020|KS|2020900000|WYANDOTTE COUNTY|1,2020|KS|2017700000|SHAWNEE COUNTY|1,fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
 2020|KY|2114900000|MCLEAN COUNTY|1,2020|KY|2116100000|MASON COUNTY|1,pworker_*
 2020|KY|2115500000|MARION COUNTY|1,2020|KY|2114900000|MCLEAN COUNTY|1,pworker_*
 2020|KY|2116100000|MASON COUNTY|1,2020|KY|2115500000|MARION COUNTY|1,pworker_*
 2020|MT|3005500000|MCCONE COUNTY|1,2020|MT|3005700000|MADISON COUNTY|1,pworker_*
 2020|MT|3005700000|MADISON COUNTY|1,2020|MT|3005500000|MCCONE COUNTY|1,pworker_*
-2020|RI|4400377720|WEST GREENWICH TOWN|1,2020|RI|4400378440|WEST WARWICK TOWN|1,mail_*
-2020|RI|4400377720|WEST GREENWICH TOWN|1,2020|RI|4400977000|WESTERLY TOWN|1,pworker_*;prov_*;provrsn_*
-2020|RI|4400377720|WEST GREENWICH TOWN|1,2020|RI|4400378440|WEST WARWICK TOWN|1,turnout_*;precinct_*
-2020|RI|4400378440|WEST WARWICK TOWN|1,2020|RI|4400977000|WESTERLY TOWN|1,mail_*
-2020|RI|4400378440|WEST WARWICK TOWN|1,2020|RI|4400377720|WEST GREENWICH TOWN|1,pworker_*;prov_*;provrsn_*
-2020|RI|4400378440|WEST WARWICK TOWN|1,2020|RI|4400377720|WEST GREENWICH TOWN|1,turnout_*;precinct_*
-2020|RI|4400549960|NEWPORT CITY|1,2020|RI|4400950500|NEW SHOREHAM TOWN|1,turnout_*;pworker_*
-2020|RI|4400950500|NEW SHOREHAM TOWN|1,2020|RI|4400549960|NEWPORT CITY|1,turnout_*;pworker_*
-2020|RI|4400977000|WESTERLY TOWN|1,2020|RI|4400377720|WEST GREENWICH TOWN|1,mail_*
-2020|RI|4400977000|WESTERLY TOWN|1,2020|RI|4400378440|WEST WARWICK TOWN|1,pworker_*;prov_*;provrsn_*
+2020|RI|4400377720|WEST GREENWICH TOWN|1,2020|RI|4400378440|WEST WARWICK TOWN|1,mail_*;!turnout_prov
+2020|RI|4400377720|WEST GREENWICH TOWN|1,2020|RI|4400977000|WESTERLY TOWN|1,pworker_*;prov_*;provrsn_*;!turnout_prov
+2020|RI|4400377720|WEST GREENWICH TOWN|1,2020|RI|4400378440|WEST WARWICK TOWN|1,turnout_*;precinct_*;!turnout_prov
+2020|RI|4400378440|WEST WARWICK TOWN|1,2020|RI|4400977000|WESTERLY TOWN|1,mail_*;!turnout_prov
+2020|RI|4400378440|WEST WARWICK TOWN|1,2020|RI|4400377720|WEST GREENWICH TOWN|1,pworker_*;prov_*;provrsn_*;!turnout_prov
+2020|RI|4400378440|WEST WARWICK TOWN|1,2020|RI|4400377720|WEST GREENWICH TOWN|1,turnout_*;precinct_*;!turnout_prov
+2020|RI|4400549960|NEWPORT CITY|1,2020|RI|4400950500|NEW SHOREHAM TOWN|1,turnout_*;pworker_*;!turnout_prov
+2020|RI|4400950500|NEW SHOREHAM TOWN|1,2020|RI|4400549960|NEWPORT CITY|1,turnout_*;pworker_*;!turnout_prov
+2020|RI|4400977000|WESTERLY TOWN|1,2020|RI|4400377720|WEST GREENWICH TOWN|1,mail_*;!turnout_prov
+2020|RI|4400977000|WESTERLY TOWN|1,2020|RI|4400378440|WEST WARWICK TOWN|1,pworker_*;prov_*;provrsn_*;!turnout_prov
 2020|SC|4506500000|MCCORMICK COUNTY|1,2020|SC|4506700000|MARION COUNTY|1,pworker_*
 2020|SC|4506700000|MARION COUNTY|1,2020|SC|4506900000|MARLBORO COUNTY|1,pworker_*
 2020|SC|4506900000|MARLBORO COUNTY|1,2020|SC|4506500000|MCCORMICK COUNTY|1,pworker_*
@@ -1195,6 +1471,12 @@ eavs_row_id,numbers_are_on,columns
 2020|TX|4827900000|LAMB COUNTY|1,2020|TX|4827700000|LAMAR COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2020|TX|4828100000|LAMPASAS COUNTY|1,2020|TX|4827900000|LAMB COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2020|TX|4828300000|LA SALLE COUNTY|1,2020|TX|4828100000|LAMPASAS COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
+2020|TX|4827700000|LAMAR COUNTY|1,2020|TX|4828300000|LA SALLE COUNTY|1,precinct_tot
+2020|TX|4827900000|LAMB COUNTY|1,2020|TX|4827700000|LAMAR COUNTY|1,precinct_tot
+2020|TX|4828100000|LAMPASAS COUNTY|1,2020|TX|4827900000|LAMB COUNTY|1,precinct_tot
+2020|TX|4828300000|LA SALLE COUNTY|1,2020|TX|4828100000|LAMPASAS COUNTY|1,precinct_tot
+2020|TX|4814100000|EL PASO COUNTY|1,2020|TX|4813900000|ELLIS COUNTY|1,precinct_tot
+2020|TX|4813900000|ELLIS COUNTY|1,2020|TX|4814100000|EL PASO COUNTY|1,precinct_tot
 2020|VT|5000162575|SALISBURY|1,2020|VT|5002763775|SHARON|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;turnout_*
 2020|VT|5000165050|SHOREHAM|1,2020|VT|5002769550|SPRINGFIELD|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;turnout_*
 2020|VT|5000362875|SANDGATE|1,2020|VT|5000564075|SHEFFIELD|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;turnout_*
@@ -1214,16 +1496,31 @@ eavs_row_id,numbers_are_on,columns
 2020|VT|5002769550|SPRINGFIELD|1,2020|VT|5000562200|ST. JOHNSBURY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;turnout_*
 2022|CT|0900387000|WINDSOR TOWN|1,2022|CT|0900387070|WINDSOR LOCKS TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;turnout_*
 2022|CT|0900387070|WINDSOR LOCKS TOWN|1,2022|CT|0900387000|WINDSOR TOWN|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;turnout_*
-2022|OK|4008700000|MCCLAIN COUNTY|1,2022|OK|4009300000|MAJOR COUNTY|1,precinct_*;pollplace_*
-2022|OK|4008900000|MCCURTAIN COUNTY|1,2022|OK|4009500000|MARSHALL COUNTY|1,precinct_*;pollplace_*
-2022|OK|4009100000|MCINTOSH COUNTY|1,2022|OK|4009700000|MAYES COUNTY|1,precinct_*;pollplace_*
-2022|OK|4009300000|MAJOR COUNTY|1,2022|OK|4008700000|MCCLAIN COUNTY|1,precinct_*;pollplace_*
-2022|OK|4009500000|MARSHALL COUNTY|1,2022|OK|4008900000|MCCURTAIN COUNTY|1,precinct_*;pollplace_*
-2022|OK|4009700000|MAYES COUNTY|1,2022|OK|4009100000|MCINTOSH COUNTY|1,precinct_*;pollplace_*
+2022|IN|1814100000|ST. JOSEPH COUNTY|1,2022|IN|1814300000|SCOTT COUNTY|1,reg_injurischng;remov_novote;mail_rej_novotersign;mail_rej_nomatchsign;mail_rej_othcounted;precinct_tot;prov_rej_notreginstate;turnout_uocava
+2022|IN|1814300000|SCOTT COUNTY|1,2022|IN|1814500000|SHELBY COUNTY|1,reg_injurischng;remov_novote;mail_rej_novotersign;mail_rej_nomatchsign;mail_rej_othcounted;precinct_tot;prov_rej_notreginstate;turnout_uocava
+2022|IN|1814500000|SHELBY COUNTY|1,2022|IN|1814700000|SPENCER COUNTY|1,reg_injurischng;remov_novote;mail_rej_novotersign;mail_rej_nomatchsign;mail_rej_othcounted;precinct_tot;prov_rej_notreginstate;turnout_uocava
+2022|IN|1814700000|SPENCER COUNTY|1,2022|IN|1814100000|ST. JOSEPH COUNTY|1,reg_injurischng;remov_novote;mail_rej_novotersign;mail_rej_nomatchsign;mail_rej_othcounted;precinct_tot;prov_rej_notreginstate;turnout_uocava
+2022|MD|2403700000|ST. MARYS COUNTY|1,2022|MD|2403900000|SOMERSET COUNTY|1,sdr_*
+2022|MD|2403900000|SOMERSET COUNTY|1,2022|MD|2403700000|ST. MARYS COUNTY|1,sdr_*
+2022|OK|4008700000|MCCLAIN COUNTY|1,2022|OK|4009300000|MAJOR COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
+2022|OK|4008900000|MCCURTAIN COUNTY|1,2022|OK|4009500000|MARSHALL COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
+2022|OK|4009100000|MCINTOSH COUNTY|1,2022|OK|4009700000|MAYES COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
+2022|OK|4009300000|MAJOR COUNTY|1,2022|OK|4008700000|MCCLAIN COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
+2022|OK|4009500000|MARSHALL COUNTY|1,2022|OK|4008900000|MCCURTAIN COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
+2022|OK|4009700000|MAYES COUNTY|1,2022|OK|4009100000|MCINTOSH COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
+2022|RI|4400549960|NEWPORT CITY|1,2022|RI|4400950500|NEW SHOREHAM TOWN|1,dropbox_*;precinct_tot;pollplace_*;bmd_count1;scanner_count1
+2022|RI|4400950500|NEW SHOREHAM TOWN|1,2022|RI|4400549960|NEWPORT CITY|1,dropbox_*;precinct_tot;pollplace_*;bmd_count1;scanner_count1
+2022|RI|4400977000|WESTERLY TOWN|1,2022|RI|4400377720|WEST GREENWICH TOWN|1,dropbox_*;precinct_tot;pollplace_*;bmd_count1;scanner_count1
+2022|RI|4400377720|WEST GREENWICH TOWN|1,2022|RI|4400378440|WEST WARWICK TOWN|1,dropbox_*;precinct_tot;pollplace_*;bmd_count1;scanner_count1
+2022|RI|4400378440|WEST WARWICK TOWN|1,2022|RI|4400977000|WESTERLY TOWN|1,dropbox_*;precinct_tot;pollplace_*;bmd_count1;scanner_count1
 2022|TX|4813900000|ELLIS COUNTY|1,2022|TX|4814100000|EL PASO COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*
 2022|TX|4814100000|EL PASO COUNTY|1,2022|TX|4813900000|ELLIS COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*
-2024|CT|0900387000|WINDSOR TOWN|1,2024|CT|0900387070|WINDSOR LOCKS TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*
-2024|CT|0900387070|WINDSOR LOCKS TOWN|1,2024|CT|0900387000|WINDSOR TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*
+2024|CT|0900387000|WINDSOR TOWN|1,2024|CT|0900387070|WINDSOR LOCKS TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*;!pollplace_*
+2024|CT|0900387070|WINDSOR LOCKS TOWN|1,2024|CT|0900387000|WINDSOR TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*;!pollplace_*
+2024|IN|1814100000|ST. JOSEPH COUNTY|1,2024|IN|1814300000|SCOTT COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
+2024|IN|1814300000|SCOTT COUNTY|1,2024|IN|1814500000|SHELBY COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
+2024|IN|1814500000|SHELBY COUNTY|1,2024|IN|1814700000|SPENCER COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
+2024|IN|1814700000|SPENCER COUNTY|1,2024|IN|1814100000|ST. JOSEPH COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
 2024|SC|4506500000|MCCORMICK COUNTY|1,2024|SC|4506900000|MARLBORO COUNTY|1,remov_*
 2024|SC|4506700000|MARION COUNTY|1,2024|SC|4506500000|MCCORMICK COUNTY|1,remov_*
 2024|SC|4506900000|MARLBORO COUNTY|1,2024|SC|4506700000|MARION COUNTY|1,remov_*

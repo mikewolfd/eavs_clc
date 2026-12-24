@@ -4,8 +4,8 @@ The federal 2004-2024 file was made by joining tables on their row order. In som
 one table sorted the places another way ("WEST HAVEN" before or after "WESTBROOK", "ST. ALBANS" as
 "ST." or "SAINT"), so a run of places holds each other's numbers. The numbers are right and their
 rows are wrong. `assets/moved_rows.csv` lists each place, the row that holds its numbers, and the
-columns that slipped. An empty `numbers_are_on` means that the file lost the place's number: a
-column that slid down a list drops the numbers at its end.
+columns that slipped; one with a `!` in front stayed on its own row. An empty `numbers_are_on` means
+that the file lost the place's number: a column that slid down a list drops the numbers at its end.
 """
 
 from __future__ import annotations
@@ -47,11 +47,16 @@ def move_rows(df: pd.DataFrame, moved: pd.DataFrame) -> pd.DataFrame:
     for line in moved.itertuples():
         place = position[line.eavs_row_id]
         source = position[line.numbers_are_on] if line.numbers_are_on else None
-        for pattern in line.columns.split(";"):
-            columns = [c for c in df.columns if fnmatchcase(c, pattern)]
+        patterns = line.columns.split(";")
+        stay = [pattern[1:] for pattern in patterns if pattern.startswith("!")]
+        for pattern in patterns:
+            wanted = pattern.removeprefix("!")
+            columns = [c for c in df.columns if fnmatchcase(c, wanted)]
             if not columns:
                 raise ValueError(f"moved_rows names columns that the survey lacks: {pattern}")
             for column in columns:
+                if any(fnmatchcase(column, name) for name in stay):
+                    continue
                 if place in row_of.setdefault(column, {}):
                     raise ValueError(f"moved_rows lists {line.eavs_row_id} twice for {column}")
                 row_of[column][place] = source

@@ -212,6 +212,7 @@ def test_preserves_jurisdiction_sentinel_ledger_tracks_all_numeric_and_cleans_te
     assert ledger["eavs_row_id"].tolist() == df["eavs_row_id"].tolist()
 
 
+@pytest.mark.usefixtures("no_moved_rows")
 def test_eavs_row_id_disambiguates_duplicates_across_timeseries_and_sidecars(
     tmp_path: Path,
 ) -> None:

@@ -35,6 +35,13 @@ def test_a_chain_of_rows_moves_at_once_and_other_columns_stay():
     assert out.dtypes.equals(survey().dtypes)
 
 
+def test_a_named_column_can_stay_on_its_own_row():
+    swap = moved((A, B, "reg*;!regist_*"), (B, A, "!regist_*;reg*"))
+    out = move_rows(survey(), swap)
+    assert out["reg_tot"].tolist()[:2] == [2, 1]
+    assert out["regist_tot"].tolist()[:2] == [10, 20]
+
+
 def test_a_place_whose_number_the_file_lost_becomes_empty():
     # A column that slid down the list by one: town 1's number is lost, and its row's is used.
     slid = survey()

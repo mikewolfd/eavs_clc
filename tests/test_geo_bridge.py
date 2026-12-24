@@ -152,8 +152,8 @@ def test_historical_overrides_and_canonical_geo_id_unification() -> None:
     assert bridge.loc["2012|IL|NA|PEORIA CITY|1", "geo_resolution"] == "municipal_board"
 
     assert bridge.loc["2012|IL|NA|AURORA CITY|1", "canonical_geo_id"] == "IL_BOARD_AURORA"
-    assert pd.isna(bridge.loc["2012|IL|NA|AURORA CITY|1", "county_fips_2022"])
-    assert bridge.loc["2012|IL|NA|AURORA CITY|1", "geo_resolution"] == "multi_county"
+    assert bridge.loc["2012|IL|NA|AURORA CITY|1", "county_fips_2022"] == "17089"
+    assert bridge.loc["2012|IL|NA|AURORA CITY|1", "geo_resolution"] == "municipal_board"
 
     assert bridge.loc["2012|VA|NA|BEDFORD CITY|1", "canonical_geo_id"] == "51515"
     assert bridge.loc["2012|VA|NA|BEDFORD CITY|1", "county_fips_2020"] == "51515"

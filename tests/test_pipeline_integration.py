@@ -67,6 +67,8 @@ from verified_voting import clean as vv_clean
 from verified_voting import config as vv_config
 from verified_voting import download as vv_download
 
+pytestmark = pytest.mark.usefixtures("no_moved_rows")
+
 
 def _write_mini_xlsx(path: Path) -> Path:
     cols = [c["raw_name"] for c in load_column_mapping("timeseries", "2.0")] + [

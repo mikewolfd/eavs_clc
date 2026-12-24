@@ -1,4 +1,0 @@
-{
-  "name": "EAVS Data & Telemetry Explorer",
-  "description": "Node.js migration of Civic Tech DC's EAVS data registry and live polling-place wait-time poller with in-memory D1/R2 storage and PII allowlist normalization."
-}

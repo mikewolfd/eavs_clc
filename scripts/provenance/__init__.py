@@ -132,6 +132,7 @@ FORBIDDEN_TEXT_RE = re.compile(
 
 HEX_MD5_RE = re.compile(r"^[0-9a-f]{32}$")
 HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_TIER_PREFIX_RE = re.compile(r"^tier\d+_")
 
 
 @dataclass(frozen=True)
@@ -286,9 +287,7 @@ def derive_category_and_source_group(
         parts = rest.split("/")
         if parts[0] == "p2" and len(parts) >= 3:
             return "raw_tier_bc_fetched", f"{parts[1]}/{parts[2]}"
-        if parts[0].startswith(
-            ("tier1_", "tier2_", "tier3_", "tier4_", "tier5_", "tier6_", "tier7_", "tier8_")
-        ):
+        if _TIER_PREFIX_RE.match(parts[0]):
             return "raw_tier_bc_fetched", parts[0]
         if len(parts) >= 3 and parts[0] != "votedatabase_cvr_mirror":
             return "raw_tier_bc_fetched", f"{parts[0]}/{parts[1]}"

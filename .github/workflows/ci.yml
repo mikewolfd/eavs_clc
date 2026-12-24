@@ -59,6 +59,12 @@ jobs:
           import companions.crosswalks.precinct_block_spine
           import companions.crosswalks.rdh_precinct_expansion
           import companions.ddk_quality
+          import companions.intake
+          import companions.intake.adapters.cvr_canonical
+          import companions.intake.adapters.enr
+          import companions.intake.adapters.geojson
+          import companions.intake.adapters.tabular
+          import companions.intake.oracle
           import companions.finance.alfin_state_api
           import companions.finance.alfin_units
           import companions.finance.budget_harmonizer
@@ -112,6 +118,12 @@ jobs:
               companions.common,
               companions.odcs,
               companions.ddk_quality,
+              companions.intake,
+              companions.intake.oracle,
+              companions.intake.adapters.cvr_canonical,
+              companions.intake.adapters.enr,
+              companions.intake.adapters.geojson,
+              companions.intake.adapters.tabular,
               companions.crosswalks.cd_sld_manski,
               companions.crosswalks.das_bluedown_crosswalk,
               companions.crosswalks.precinct_block_spine,

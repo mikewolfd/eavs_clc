@@ -29,7 +29,7 @@ import zipfile
 import pandas as pd
 import pyarrow as pa
 
-from scripts.provenance.mirror_intake_oracle import KNOWN_MISLABELED_MIRROR_KEYS
+from companions.intake.oracle import KNOWN_MISLABELED_MIRROR_KEYS
 
 CVR_CANONICAL_COLUMNS: tuple[str, ...] = (
     "vendor_format",

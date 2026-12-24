@@ -3,13 +3,11 @@
 Reuses existing eavs_clc primitives:
 - ``companions.common.assert_disk_headroom``
 - ``companions.intake.registry`` (PII regexes, normalized column signatures, adapter routing)
-- ``scripts.provenance.mirror_intake_oracle`` (KNOWN_MISLABELED_MIRROR_KEYS, PII zip members)
-- ``scripts.pdf_extract.common_pdf.find_poppler_tool`` (optional PDF text-density check)
+- ``companions.intake.oracle`` (KNOWN_MISLABELED_MIRROR_KEYS, PII zip members)
 """
 
 from __future__ import annotations
 
-import argparse
 from collections import Counter
 from collections.abc import Mapping, Sequence
 import csv
@@ -27,6 +25,10 @@ import zlib
 import pandas as pd
 
 from companions.common import assert_disk_headroom
+from companions.intake.oracle import (
+    KNOWN_MISLABELED_MIRROR_KEYS,
+    detect_pii_zip_members,
+)
 from companions.intake.registry import (
     AdapterRoute,
     canonical_header_sig,
@@ -35,10 +37,6 @@ from companions.intake.registry import (
     route_probe_record,
 )
 from companions.intake.writers import write_schema_catalog
-from scripts.provenance.mirror_intake_oracle import (
-    KNOWN_MISLABELED_MIRROR_KEYS,
-    detect_pii_zip_members,
-)
 
 DEFAULT_PEEK_BYTES: int = 65_536
 MIN_INTAKE_FREE_DISK_GIB: float = 22.0
@@ -183,11 +181,7 @@ def _row_looks_header(cells: Sequence[str]) -> float:
     if len(non_empty) < 2:
         return -1.0
     alpha = sum(1 for c in non_empty if any(ch.isalpha() for ch in c))
-    numeric = sum(
-        1
-        for c in non_empty
-        if re.fullmatch(r"[\-+]?[\d,]+(\.\d+)?%?", c) is not None
-    )
+    numeric = sum(1 for c in non_empty if re.fullmatch(r"[\-+]?[\d,]+(\.\d+)?%?", c) is not None)
     unique_ratio = len(set(c.lower() for c in non_empty)) / len(non_empty)
     fill_ratio = len(non_empty) / max(len(cells), 1)
     return (
@@ -247,9 +241,8 @@ def sniff_csv_header_and_dialect(
             1 for c in parsed_rows[1][:12] if re.fullmatch(r"[\d,]+(\.\d+)?", c.strip())
         )
         r4_is_cvr_row = "cast vote record" in r4_low or "tabulator" in r4_low
-        if (
-            (r1_has_vote_for_eq and r1_has_numeric <= 1)
-            or (r4_is_cvr_row and r0_non_empty <= 5 and r1_has_numeric <= 1)
+        if (r1_has_vote_for_eq and r1_has_numeric <= 1) or (
+            r4_is_cvr_row and r0_non_empty <= 5 and r1_has_numeric <= 1
         ):
             r4_cols = [c.strip() for c in parsed_rows[4] if c.strip()][:8]
             cols = [c.strip() for c in parsed_rows[1] if c.strip()][:64]
@@ -647,61 +640,3 @@ def probe_manifest_entries(
         unmapped_json.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     return df, dict(route_counts)
-
-
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Bounded 64 KiB schema profiler for raw archives.")
-    p.add_argument("--manifest", type=Path, required=True, help="JSON manifest or tier list file.")
-    p.add_argument("--out", type=Path, required=True, help="Output schema_catalog.parquet path.")
-    p.add_argument("--unmapped-json", type=Path, default=None, help="Optional cluster summary.")
-    p.add_argument("--env-file", type=Path, default=None, help="Optional .env holding R2 token.")
-    p.add_argument("--limit", type=int, default=0, help="0 = all entries.")
-    return p
-
-
-def _fetch_r2_prefix_stream(client: Any, r2_key: str, max_bytes: int) -> bytes:
-    """Read at most ``max_bytes`` from a private R2 object without downloading the full payload."""
-    import httpx
-
-    url = client._object_url(r2_key)
-    headers = client._headers()
-    buf = bytearray()
-    with httpx.stream("GET", url, headers=headers, timeout=30.0) as resp:
-        resp.raise_for_status()
-        for chunk in resp.iter_bytes(chunk_size=16_384):
-            buf.extend(chunk)
-            if len(buf) >= max_bytes:
-                break
-    return bytes(buf[:max_bytes])
-
-
-def main(argv: Sequence[str] | None = None) -> int:
-    from scripts.provenance import R2Client, load_r2_token
-
-    args = build_parser().parse_args(argv)
-    raw = json.loads(args.manifest.read_text(encoding="utf-8"))
-    entries = (
-        raw
-        if isinstance(raw, list)
-        else (raw.get("objects") or raw.get("files") or raw.get("entries") or [])
-    )
-    if args.limit > 0:
-        entries = entries[: args.limit]
-    token = load_r2_token(env_file=args.env_file)
-    client = R2Client(token=token)
-
-    def _fetch_prefix(r2_key: str, nbytes: int) -> bytes:
-        return _fetch_r2_prefix_stream(client, r2_key, max_bytes=nbytes)
-
-    _, counts = probe_manifest_entries(
-        entries,
-        fetch_sample_fn=_fetch_prefix,
-        out_parquet=args.out,
-        unmapped_json=args.unmapped_json,
-    )
-    print(json.dumps({"out": str(args.out), "route_counts": counts}, indent=2))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

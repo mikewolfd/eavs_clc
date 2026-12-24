@@ -850,3 +850,12 @@ def test_mirror_audit_control_plane_and_tier8_source_group(tmp_path: Path) -> No
     assert derive_category_and_source_group(
         "raw/fetched-tier-bc/tier7_hcr_gov_cvr/tx/file.zip"
     ) == ("raw_tier_bc_fetched", "tier7_hcr_gov_cvr")
+    assert derive_category_and_source_group(
+        "raw/fetched-tier-bc/tier18_greedy_2026_terr/ar_tally_enr/file.json.gz"
+    ) == ("raw_tier_bc_fetched", "tier18_greedy_2026_terr")
+    assert derive_category_and_source_group(
+        "raw/fetched-tier-bc/tier19_audits_counties/dc_dcboe/audit.pdf"
+    ) == ("raw_tier_bc_fetched", "tier19_audits_counties")
+    assert derive_category_and_source_group(
+        "raw/fetched-tier-bc/tier20_audits/nh_audits/report.pdf"
+    ) == ("raw_tier_bc_fetched", "tier20_audits")

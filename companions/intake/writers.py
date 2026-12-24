@@ -36,8 +36,7 @@ def validate_table_columns(
     extra = [c for c in actual if c not in expected]
     if missing or extra:
         raise ValueError(
-            f"Column contract violation for {context}: "
-            f"missing={missing} extra={extra}"
+            f"Column contract violation for {context}: missing={missing} extra={extra}"
         )
 
 

@@ -81,9 +81,12 @@ def parse_geojson_features(
             lat_min, lat_max = min(lats), max(lats)
             c_lon = sum(lons) / len(lons)
             c_lat = sum(lats) / len(lats)
-            valid = (-180.0 <= lon_min <= 180.0) and (-180.0 <= lon_max <= 180.0) and (
-                -90.0 <= lat_min <= 90.0
-            ) and (-90.0 <= lat_max <= 90.0)
+            valid = (
+                (-180.0 <= lon_min <= 180.0)
+                and (-180.0 <= lon_max <= 180.0)
+                and (-90.0 <= lat_min <= 90.0)
+                and (-90.0 <= lat_max <= 90.0)
+            )
         else:
             lon_min = lat_min = lon_max = lat_max = c_lon = c_lat = None
             valid = False

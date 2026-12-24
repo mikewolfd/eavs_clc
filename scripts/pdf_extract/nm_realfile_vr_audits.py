@@ -114,6 +114,13 @@ _AUDIT_A_ROW_RE = re.compile(
     r"(?P<exc>Yes|No)\s+(?P<add>Yes|No)\s*$",
     re.IGNORECASE,
 )
+# The 2023 report gives the error rate before the margin, and N/A where the margin did not shrink.
+_AUDIT_A_2023_ROW_RE = re.compile(
+    r"(?P<prec>\S+)\s+(?P<hand>[\d,]+)\s+(?P<mach>[\d,]+)\s+"
+    r"(?P<err>[\d.]+%)\s+(?P<margin>[\d.]+%)\s+"
+    r"(?P<exc>Yes|No)\s+(?P<m90>[\d.]+%|N/A)\s+(?P<add>Yes|No)\s*$",
+    re.IGNORECASE,
+)
 
 
 def realfile_public_url(
@@ -296,11 +303,11 @@ def parse_nm_audit_text(
             if not s:
                 continue
             if s.endswith(":"):
-                res = resolve_state_county_fips("NM", s[:-1])
+                res = resolve_state_county_fips("NM", re.sub(r"\s*\(.*\)$", "", s[:-1]))
                 if res is not None:
                     cur_a_fips = res[0]
                     continue
-            m_a = _AUDIT_A_ROW_RE.search(s)
+            m_a = _AUDIT_A_ROW_RE.search(s) or _AUDIT_A_2023_ROW_RE.search(s)
             if m_a and cur_a_fips is not None:
                 err_pct = parse_float_pct(m_a.group("err"))
                 add_req = m_a.group("add").lower() == "yes"

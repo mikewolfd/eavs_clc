@@ -803,6 +803,28 @@ GUADALUPE
     assert bern["audit_additional_testing_required"] is None
     assert_numeric_reconciliation(aud_checks, context="nm_audit_unit")
 
+    # The 2023 report has the error rate first and names the pages after each county.
+    layout_2023 = """\
+Appendix A
+Summary of Variances Between Hand Count and Machine Tabulators
+Catron (Appendix B, Pages 18-19):
+  Reserve Independent
+  School Board                 001        192         93   51.563%     9.375%        No          N/A           No
+  Water Conservation
+  Districts                    001        205        102   50.244%     8.293%        Yes       7.463%         Yes
+\x0cAppendix B
+Precinct Results - Hand Count Vs Machine Tape
+No.  Precinct  Contest  Hand Count  Machine  Difference
+CATRON
+1  Precinct 001  School Board
+                 Candidate A    192  93  99
+"""  # noqa: E501
+    [catron], _ = parse_nm_audit_text(
+        layout_2023, year=2023, election_slug="2023_local", report_date="2023-11-07"
+    )
+    assert catron["audit_max_error_rate_pct"] == 51.563
+    assert catron["audit_additional_testing_required"] is True
+
     # County absent from Appendix A with hand == 0 MUST emit NULL error rate & flag (not 0.0/False).
     zero_hand_fixture = """\
 Appendix A

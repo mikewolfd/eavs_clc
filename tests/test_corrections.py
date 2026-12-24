@@ -16,6 +16,20 @@ COLUMN_GROUPS = {
         *("turnout", "mail", "precinct", "pollplace", "dropbox", "pworker", "prov"),
     )
 }
+# Some errors sit in part of a group. The pattern then names a smaller group, or whole columns.
+SMALLER_GROUPS = {"mail_rej_*"}
+SINGLE_COLUMNS = {
+    *("regist_tot", "regist_actv", "regist_inctv", "regist_oth", "remov_tot", "remov_death"),
+    *("turnout_tot", "turnout_ed", "turnout_ev", "turnout_mail", "turnout_uocava"),
+    *("mail_trans_tot", "mail_ret", "mail_count", "mail_unret", "mail_oth1", "mail_rej_tot"),
+    "mail_rej_nomatchsign",
+    *(f"mail_rej_oth{number}" for number in (1, 2, 3, 4)),
+    *("pollplace_tot", "pollplace_ed_tot", "pollplace_ed_noneo", "pollplace_ed_eo"),
+    *("pworker_tot", "pworker_under18", "pworker_18to25", "pworker_26to40"),
+    *("pworker_41to60", "pworker_61to70", "pworker_over70"),
+}
+# The website shows the state's own number for these when a line has one.
+OFFICIAL_COLUMNS = {"turnout_tot", "mail_rej_tot"}
 PLACE = {"row": r"\d{5}|\d{10}|[A-Z]{2}_\w+", "county_total": r"\d{5}", "state_total": r"[A-Z]{2}"}
 
 
@@ -38,8 +52,25 @@ def test_each_correction_says_what_to_do_and_where():
         assert row["cause"] in {"rows", "size"}, row
         # A survey row is found by its code and name, because some rows have no code.
         assert bool(row["Jurisdiction_Name"]) == (row["level"] == "row"), row
-        # Every correction so far leaves a number out. A new value needs its own rule here first.
-        assert (row["action"], row["correct_value"]) == ("blank", ""), row
+        if row["action"] == "set":
+            assert row["columns"] in OFFICIAL_COLUMNS, row
+            assert re.fullmatch(r"\d+", row["correct_value"]), row
+        else:
+            assert (row["action"], row["correct_value"]) == ("blank", ""), row
+
+
+def test_each_official_number_names_its_source():
+    errors = {row["erratum_id"]: row for row in read("upstream_errata.csv")}
+    for row in read("corrections.csv"):
+        if row["action"] == "set":
+            assert "https://" in errors[row["erratum_id"]]["source_reference"], row
+
+
+def test_new_evidence_has_no_long_dashes():
+    used = {row["erratum_id"] for row in read("corrections.csv")}
+    for row in read("upstream_errata.csv"):
+        if row["erratum_id"] in used:
+            assert not re.search("[\u2013\u2014]", row["evidence_summary"]), row["erratum_id"]
 
 
 def test_no_place_is_corrected_twice_for_one_column():
@@ -55,4 +86,4 @@ def test_no_place_is_corrected_twice_for_one_column():
 
 def test_each_column_pattern_names_a_group_of_survey_columns():
     patterns = {part for row in read("corrections.csv") for part in row["columns"].split(";")}
-    assert patterns <= COLUMN_GROUPS
+    assert patterns <= COLUMN_GROUPS | SMALLER_GROUPS | SINGLE_COLUMNS

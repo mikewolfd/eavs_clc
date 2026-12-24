@@ -66,7 +66,6 @@ def run_pipeline(
     with_connectors: bool = False,
     with_api_connectors: bool = False,
     with_local_connectors: bool = False,
-    build_marts: bool = False,
     emit_odcs: bool = False,
     extra_companion_roots: Sequence[Path] = (),
     odcs_out_dir: Path | None = None,
@@ -104,7 +103,7 @@ def run_pipeline(
     logger.info(
         "Starting EAVS v2.0 pipeline "
         f"(with_connectors={with_connectors}, with_api_connectors={with_api_connectors}, "
-        f"with_local_connectors={with_local_connectors}, build_marts={build_marts}, "
+        f"with_local_connectors={with_local_connectors}, "
         f"emit_odcs={emit_odcs}, skip_downloads={skip_downloads}, data_dir={core.data_dir})..."
     )
 
@@ -259,7 +258,7 @@ def run_pipeline(
         )
         executed.append("companions.tier_c")
 
-    if build_marts or emit_odcs:
+    if emit_odcs:
         from companions import dimensions as companions_dimensions
 
         companions_dimensions.build_all_dimensions(
@@ -268,40 +267,13 @@ def run_pipeline(
         )
         executed.append("companions.dimensions")
 
-    mart_tiers_written: set[str] = set()
-    mart_tier: Literal["A", "C"] | None = None
-    mart_results: dict[str, dict[str, object]] = {}
-    if build_marts:
-        from companions import mart as companions_mart
-
-        allowed_mart_tiers: list[Literal["A", "B", "C"]] = ["A"]
-        if with_api_connectors:
-            allowed_mart_tiers.append("B")
-        if with_local_connectors or extra_companion_roots:
-            allowed_mart_tiers.append("C")
-        mart_tier = "C" if (with_local_connectors or extra_companion_roots) else "A"
-        mart_results = companions_mart.build_all_marts(
-            core.data_dir,
-            extra_roots=extra_companion_roots,
-            tier=mart_tier,
-            allowed_tiers=allowed_mart_tiers,
-            build_dimensions=False,
-            skip_empty_marts=True,
-        )
-        for res in mart_results.values():
-            if not res.get("skipped_empty"):
-                mart_tiers_written.add(str(res.get("tier") or mart_tier))
-        executed.append("companions.marts")
-
-    uses_extended_tiers = bool(
-        with_api_connectors or with_local_connectors or build_marts or emit_odcs
-    )
+    uses_extended_tiers = bool(with_api_connectors or with_local_connectors or emit_odcs)
     active_tiers: set[str] = {"core"}
-    if with_connectors or build_marts or emit_odcs:
+    if with_connectors or emit_odcs:
         active_tiers.add("tier_a")
     if with_api_connectors:
         active_tiers.add("tier_b")
-    if with_local_connectors or ("C" in mart_tiers_written):
+    if with_local_connectors:
         active_tiers.add("tier_c")
 
     if emit_odcs:
@@ -316,25 +288,9 @@ def run_pipeline(
 
     if uses_extended_tiers:
         has_any_connector = any(t != "core" for t in active_tiers)
-        skipped_empty_marts = [
-            {
-                "mart_key": key,
-                "reason": str(res.get("skip_reason") or "empty"),
-                "tier": str(res.get("tier") or mart_tier or "A"),
-            }
-            for key, res in sorted(mart_results.items())
-            if res.get("skipped_empty")
-        ]
         companion_tier_summary: dict[str, object] = {
             "active_tiers": sorted(active_tiers),
             "extra_companion_root_count": len(extra_companion_roots),
-            "mart_tier": mart_tier,
-            "marts_built": sorted(
-                key for key, res in mart_results.items() if not res.get("skipped_empty")
-            ),
-            "marts_skipped_empty": sorted(
-                key for key, res in mart_results.items() if res.get("skipped_empty")
-            ),
             "with_api_connectors": bool(with_api_connectors),
             "with_connectors": bool(with_connectors),
             "with_local_connectors": bool(with_local_connectors),
@@ -354,7 +310,6 @@ def run_pipeline(
             executed_steps=[*executed, "build_manifest"],
             with_connectors=has_any_connector,
             manifest_tiers=sorted(active_tiers),
-            skipped_empty_marts=skipped_empty_marts,
             companion_tier_summary=companion_tier_summary,
         )
     else:
@@ -410,11 +365,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify staged Tier C local/streaming companion Parquets under companions_local/.",
     )
     parser.add_argument(
-        "--build-marts",
-        action="store_true",
-        help="Build all 9 cross-pillar analytical marts under enriched/companions*/marts/.",
-    )
-    parser.add_argument(
         "--emit-odcs",
         action="store_true",
         help="Emit full-catalog ODCS v3.2.0 contracts + Arrow parity manifest (skips data/raw/).",
@@ -427,7 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="extra_companion_roots",
         help=(
             "Additional directory root(s) to scan recursively for companion Parquets when "
-            "building analytical marts (repeatable)."
+            "building the shared lists of places (repeatable)."
         ),
     )
     parser.add_argument(
@@ -463,18 +413,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         args.with_connectors
         or args.with_api_connectors
         or args.with_local_connectors
-        or args.build_marts
         or args.emit_odcs
     ):
         parser.error(
             "--core-only cannot be combined with --with-connectors, --with-api-connectors, "
-            "--with-local-connectors, --build-marts, or --emit-odcs."
+            "--with-local-connectors, or --emit-odcs."
         )
     run_pipeline(
         with_connectors=args.with_connectors,
         with_api_connectors=args.with_api_connectors,
         with_local_connectors=args.with_local_connectors,
-        build_marts=args.build_marts,
         emit_odcs=args.emit_odcs,
         extra_companion_roots=args.extra_companion_roots,
         odcs_out_dir=args.odcs_dir,

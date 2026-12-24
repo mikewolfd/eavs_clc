@@ -1,4 +1,4 @@
-"""Tier-isolated election companion connectors, provenance guards, and analytical marts."""
+"""Tier-isolated election companion connectors and provenance guards."""
 
 from __future__ import annotations
 
@@ -947,26 +947,6 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         tier="C",
         subdir="state_admin/voter_panel_agg",
         description="Standalone Partner Kit k>=11 county voter-churn aggregate Tier C reader.",
-    ),
-    CompanionModuleEntry(
-        module="companions.mart",
-        pillar="marts",
-        tier="C",
-        subdir="marts",
-        description=(
-            "Cross-pillar EAVS + companion analytical marts (mart_1..mart_8) and all-9 "
-            "orchestrator with ODCS parity."
-        ),
-    ),
-    CompanionModuleEntry(
-        module="companions.vcu_mart",
-        pillar="marts",
-        tier="C",
-        subdir="marts",
-        description=(
-            "Mart 9 native sub-county Vote-Counting Unit (VCU) analytical mart "
-            "(mart_9_vcu_jurisdictions) with ODCS parity."
-        ),
     ),
 )
 

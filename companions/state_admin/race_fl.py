@@ -439,7 +439,8 @@ def normalize_fl_race(label: str | None) -> str:
         return "api"
     if "BLACK" in text or "AFRICAN" in text:
         return "black"
-    if "HISP" in text:
+    # The header "White, Not Hispanic" is about white voters.
+    if "HISP" in re.sub(r"\b(NOT|NON) HISP", "", text):
         return "hispanic"
     if "WHITE" in text:
         return "white"

@@ -247,6 +247,12 @@ def test_race_al_mock_end_to_end_and_offline_fail_closed(tmp_path: Path) -> None
 # ---------------------------------------------------------------------------
 
 
+def test_race_fl_reads_white_not_hispanic_as_white() -> None:
+    labels = ("White, Not Hispanic", "White Non-Hispanic", "Black, Not Hispanic", "Hispanic")
+    groups = [race_fl.normalize_fl_race(label) for label in labels]
+    assert groups == ["white", "white", "black", "hispanic"]
+
+
 def test_race_fl_mock_end_to_end_and_precinct_recount_dedup(tmp_path: Path) -> None:
     # Bookclosing XLSX with 7 banner/blank rows (r0..r6), header at r7, right-padded names, Total
     bc_rows = [

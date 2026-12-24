@@ -2,8 +2,6 @@ import { parquetMetadata, parquetReadObjects } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
 import { datasetLayer, tableKey, type CatalogDatasetMeta, type DdkCatalogState } from './catalog.js';
 
-// The full catalog, because the compact one leaves out column definitions.
-const CATALOG_URL = 'https://ddk.spicygov.ai/api/catalogs/eavs-clc';
 const CURRENT_POINTER_URL = 'https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json';
 const DAD_BASE_URL = 'https://dad.spicygov.ai/';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -60,10 +58,7 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
   if (catalogPromise) return catalogPromise;
 
   catalogPromise = (async () => {
-    const [catalog, currentPtr] = await Promise.all([
-      fetchJson<Record<string, any>>(CATALOG_URL),
-      fetchJson<Record<string, any>>(CURRENT_POINTER_URL),
-    ]);
+    const currentPtr = await fetchJson<Record<string, any>>(CURRENT_POINTER_URL);
 
     const manifestKey: string | undefined = currentPtr?.release_manifest?.remote_key;
     if (!manifestKey) {
@@ -72,7 +67,11 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
     const releaseManifestUrl = manifestKey.startsWith('http')
       ? manifestKey
       : `${DAD_BASE_URL}${manifestKey.replace(/^\/+/, '')}`;
-    const manifest = await fetchJson<Record<string, any>>(releaseManifestUrl);
+    // The catalog in the same release as the files, so names and columns always match the numbers.
+    const [manifest, catalog] = await Promise.all([
+      fetchJson<Record<string, any>>(releaseManifestUrl),
+      fetchJson<Record<string, any>>(new URL('catalog.ddk.json', releaseManifestUrl).href),
+    ]);
 
     const tableMap = new Map<string, { url: string; rows: number; sizeBytes: number; sha256: string | null }>();
     const filesByTable = new Map<string, CatalogDatasetMeta['files']>();
@@ -103,9 +102,9 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
     }
 
     const defs: Record<string, any> =
-      catalog?.catalog?.extensions?.['urn:ddk:catalog:assembly']?.datasetDefinitions ?? {};
+      catalog?.extensions?.['urn:ddk:catalog:assembly']?.datasetDefinitions ?? {};
     const metaByAlias = new Map<string, Record<string, any>>(
-      (catalog?.catalog?.datasets ?? []).map((ds: Record<string, any>) => [String(ds.alias), ds]),
+      (catalog?.datasets ?? []).map((ds: Record<string, any>) => [String(ds.alias), ds]),
     );
 
     const datasets: CatalogDatasetMeta[] = [];
@@ -141,8 +140,9 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
 
     const state: DdkCatalogState = {
       fetchedAt: Date.now(),
-      catalogVersion: String(catalog?.catalogVersion ?? 'unknown'),
-      activeReleaseId: String(catalog?.activeReleaseId ?? manifest?.release_id ?? 'unknown'),
+      // Short enough to cite, and it changes with every release.
+      catalogVersion: String(manifest?.release_id ?? 'unknown').slice(0, 12),
+      activeReleaseId: String(manifest?.release_id ?? 'unknown'),
       releaseManifestUrl,
       datasets,
       tableMap,

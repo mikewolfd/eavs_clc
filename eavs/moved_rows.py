@@ -27,19 +27,21 @@ def load_moved_rows(path: Path | None = None) -> pd.DataFrame:
 def move_rows(df: pd.DataFrame, moved: pd.DataFrame) -> pd.DataFrame:
     """Give every listed place its own numbers, all at once, so that a chain of rows can swap.
 
-    Lines whose rows are all missing from `df` are left out, so a part of the survey can be cleaned
-    alone. Any other line that names an unknown row or column stops the build, and so does one that
-    would use a number twice or lose one. A place whose number the file lost becomes empty, and the
-    row that then holds nobody's number may only have a 0, nothing, or a repeat of a used number.
+    Lines about a state and year that `df` lacks are left out, so a part of the survey can be
+    cleaned alone. Any other line that names an unknown row or column stops the build, and so does
+    one that would use a number twice or lose one. A place whose number the file lost becomes empty,
+    and the row that then holds nobody's number may only have a 0, nothing, or a repeat of a used
+    number.
     """
     position = pd.Series(np.arange(len(df)), index=df["eavs_row_id"])
+    state_year = slice(0, len("2004|AL"))
+    moved = moved[moved["eavs_row_id"].str[state_year].isin(df["eavs_row_id"].str[state_year])]
     place_known = moved["eavs_row_id"].isin(position.index)
     source_known = moved["numbers_are_on"].isin(position.index)
     lost = moved["numbers_are_on"] == ""
-    if (place_known != source_known)[~lost].any():
-        line = moved[(place_known != source_known) & ~lost].iloc[0]
+    if (unknown := ~place_known | ~(source_known | lost)).any():
+        line = moved[unknown].iloc[0]
         raise ValueError(f"moved_rows names a row that the survey lacks: {line.to_dict()}")
-    moved = moved[place_known]
 
     row_of: dict[str, dict[int, int | None]] = {}
     for line in moved.itertuples():

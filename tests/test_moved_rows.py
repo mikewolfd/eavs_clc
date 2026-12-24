@@ -54,6 +54,7 @@ def test_a_place_whose_number_the_file_lost_becomes_empty():
         ([(A, "", "regist_*"), (B, A, "regist_*")], "twice or lose"),
         ([(A, B, "regist_*"), (B, A, "regist_*"), (A, C, "regist_tot")], "lists"),
         ([(A, "2012|ME|9|NOWHERE|1", "regist_*")], "row that the survey lacks"),
+        ([("2012|ME|9|NOWHERE|1", "2012|ME|8|NOWHERE|1", "regist_*")], "row that the survey lacks"),
         ([(A, B, "nothing_*"), (B, A, "nothing_*")], "columns that the survey lacks"),
     ],
 )
@@ -62,5 +63,10 @@ def test_a_wrong_line_stops_the_build(lines, message):
         move_rows(survey(), moved(*lines))
 
 
-def test_lines_about_places_that_the_file_lacks_are_left_out():
-    assert move_rows(survey(), load_moved_rows()).equals(survey())
+def test_lines_about_states_that_the_file_lacks_are_left_out():
+    other = "2012|VT|5000000001|TOWN 1|1", "2012|VT|5000000002|TOWN 2|1"
+    assert move_rows(survey(), moved((*other, "regist_*"))).equals(survey())
+
+
+def test_the_real_list_can_be_read():
+    assert set(load_moved_rows().columns) == {"eavs_row_id", "numbers_are_on", "columns"}

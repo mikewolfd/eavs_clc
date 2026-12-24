@@ -23,7 +23,7 @@ from eavs.geo_bridge import (
 
 def test_load_historical_overrides_integrity_and_validation(tmp_path: Path) -> None:
     overrides = load_historical_overrides()
-    assert len(overrides) == 94
+    assert len(overrides) == 144
     assert set(overrides["geo_resolution"]).issubset(GEO_RESOLUTIONS)
 
     # Verify all 67 New England 2006 county rows are present.

@@ -5,6 +5,8 @@ import csv
 from pathlib import Path
 import re
 
+from eavs.known_errors import load_errata_index
+
 REPO = Path(__file__).resolve().parents[1]
 ASSETS = REPO / "eavs" / "assets"
 # The survey names its columns by group, such as regist_tot and regist_actv. "precinct_*" is
@@ -44,6 +46,12 @@ def test_each_correction_belongs_to_a_known_error():
         error = errors[row["erratum_id"]]
         assert row["State_Abbr"] == error["state_abbr"], row
         assert row["Year"] in error["years"].split(";"), row
+
+
+def test_the_tables_can_read_every_error():
+    # An error at one office has to name it, or building the answer tables stops.
+    index = load_errata_index()
+    assert (2012, "WI", "5509722450") in index.all_juris_fips10_keys
 
 
 def test_each_correction_says_what_to_do_and_where():

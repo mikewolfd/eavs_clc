@@ -1,10 +1,18 @@
-"""Backwards-compatible root wrapper delegating to packaged `eavs.pipeline`."""
+# Pipeline Runner
 
-from __future__ import annotations
+import sys
+from pathlib import Path
 
-from eavs.pipeline import build_parser, main, run_pipeline
+# Add the parent directory of 'eavs' to the system path to allow module import
+sys.path.append(str(Path(__file__).parent))
 
-__all__ = ["build_parser", "main", "run_pipeline"]
+from eavs.clean import main
+from loguru import logger as log
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    log.info("Starting consolidated EAVS cleaning pipeline test run...")
+    try:
+        main()
+    except Exception as e:
+        log.error(f"Pipeline crashed during execution: {e}")
+    log.info("Test run finished.")

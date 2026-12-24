@@ -1,220 +1,42 @@
-"""Clean USDA ERS RUCC (2023), UIC (2024), and ERSCT (2025) canonical county tables.
-
-Materializes the three canonical USDA ERS county reference Parquets under
-``data/external/usda_ers/processed/{RUCC/2023,UIC/2024,ERSCT/2025}.parquet`` and provides
-in-memory helper functions (:func:`combine_ers_datasets`, :func:`merge_ERS_to_EAVS`) for
-bitemporal vintage-aware county joins without writing legacy pre-joined EAVS views.
-
-Key geography and vintage rules:
-- **Connecticut dual-vintage coalescing:** In the real USDA ERS 2025 County Typology Codes
-  workbook, ``metro_2023`` is populated on both Connecticut geographies (OMB 2023 CBSA
-  designations on the 9 modern 2022+ Planning Regions ``09110–09190`` and ERS-assigned values
-  on the 8 legacy counties ``09001–09015``), while 3 ACS-based indicators
-  (``low_postsecondary_ed_2025``, ``low_employment_2025``, ``housing_stress_2025``) are
-  published only on the 9 Planning Regions and 10 industry/poverty/retirement/population-loss
-  indicators are published only on the 8 legacy counties, with ``99`` sentinels on the
-  complementary rows (``clean_ersct_2025`` masks ``99`` across ``metro_2023`` and all 13
-  typology columns, plus ``-1`` on ``persistent_poverty_1721``). :func:`merge_ERS_to_EAVS`
-  joins primarily on ``county_fips_2022`` (falling back to ``county_fips``) and coalesces any
-  ``<NA>`` ERS fields from ``county_fips_2020`` when the two vintages differ, populating all
-  14 ERSCT 2025 fields on every CT town.
-- **Vintage applicability & pre-2020 masking:** 2023 RUCC, 2024 UIC, and 2025 ERSCT reflect
-  modern (2020+ Census / 2023 OMB) county classifications. ``ers_vintage_applicable`` flags
-  ``Year >= 2020``, and by default (``mask_pre_2020=True``) all joined ERS value columns are
-  masked to ``<NA>`` on rows where ``ers_vintage_applicable == False`` (``Year < 2020``) so
-  2023–2025 classifications are not silently projected onto 2004–2018 elections while preserving
-  all EAVS rows. Pass ``mask_pre_2020=False`` to opt in to historical projections.
-- **Slim in-memory join helper:** ``merge_ERS_to_EAVS(..., include_all_eavs_cols=False)`` returns
-  a compact join frame (EAVS + geo-bridge keys, ``ers_vintage_applicable``,
-  ``ers_fips_shift_erratum_flag``, and ERS fields).
-- **Upstream FIPS-shift erratum flag:** ``ers_fips_shift_erratum_flag`` flags state-year rows
-  affected by multi-jurisdiction/statewide ``FIPSCode``-shift errata from
-  ``eavs/assets/upstream_errata.csv`` (e.g., ``VT_S_TOWN_FIPS_SHIFT`` in 2014, 2016, 2020, 2024).
-"""
-
-from __future__ import annotations
-
-import argparse
-from collections.abc import Callable, Sequence
-from functools import lru_cache
-import json
 from pathlib import Path
 
 from loguru import logger
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 from yaml import safe_load
 
 from eavs.fips import derive_county_fips, normalize_fips_series
-from eavs.geo_bridge import align_eavs_geo_bridge
-from eavs.io import write_parquet_atomic
-from eavs.provenance import extract_fips_shift_errata
 from usda_ers.config import (
-    PROC_DATA_DIR,
-    RAW_DATA_DIR,
+    RAW_DATA_DIR, 
+    PROC_DATA_DIR, 
+    PROJ_CLEANED_DATA_DIR,
+    PROJ_ENRICHED_DATA_DIR
 )
-from usda_ers.download import MANIFEST_PATH
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
-ERSCT_2025_SHEET = "2025 ERS County Typology Codes"
-ERSCT_2025_NOT_AVAILABLE = 99
-ERSCT_2025_NOT_DETERMINED = -1
-ERS_VINTAGE_MIN_YEAR = 2020
-ERSCT_2025_TYPOLOGY_COLS = (
-    "high_farming_2025",
-    "high_mining_2025",
-    "high_manufacturing_2025",
-    "high_government_2025",
-    "high_recreation_2025",
-    "nonspecialized_2025",
-    "industry_dependence_2025",
-    "low_postsecondary_ed_2025",
-    "low_employment_2025",
-    "population_loss_2025",
-    "housing_stress_2025",
-    "retirement_destination_2025",
-    "persistent_poverty_1721",
-)
-_EAVS_BRIDGE_ID_COLS = frozenset({"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"})
-_BRIDGE_COLS: tuple[str, ...] = (
-    "canonical_geo_id",
-    "county_fips_2020",
-    "county_fips_2022",
-    "geo_resolution",
-)
-_SLIM_EAVS_ID_COLS: tuple[str, ...] = (
-    "eavs_row_id",
-    "Year",
-    "year",
-    "State_Abbr",
-    "state_abbr",
-    "FIPSCode",
-    "fips_code",
-    "Jurisdiction_Name",
-    "jurisdiction_name",
-    "county_fips",
-    "canonical_geo_id",
-    "county_fips_2020",
-    "county_fips_2022",
-    "geo_resolution",
-)
 
-
-@lru_cache(maxsize=8)
-def _load_manifest_versions(manifest_path: Path = MANIFEST_PATH) -> dict[tuple[str, int], str]:
-    entries = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    versions: dict[tuple[str, int], str] = {}
-    for row in entries:
-        key = (str(row["measure"]).strip().upper(), int(row["year"]))
-        if key in versions:
-            raise ValueError(f"Duplicate USDA ERS manifest entry for {key} in {manifest_path}.")
-        versions[key] = str(row["version"]).strip()
-    return versions
-
-
-def get_manifest_version(
-    measure: str,
-    year: int,
-    *,
-    manifest_path: Path = MANIFEST_PATH,
-) -> str:
-    """Resolve the pinned version date for `(measure, year)` from `assets/manifest.json`."""
-    versions = _load_manifest_versions(Path(manifest_path))
-    key = (measure.strip().upper(), int(year))
-    if key not in versions:
-        raise ValueError(
-            f"No manifest version found for USDA ERS {measure} {year} in {manifest_path}."
-        )
-    return versions[key]
-
-
-def load_column_mapping(measure: str, year: int, version: str) -> list[dict]:
-    path = COLUMN_METADATA_DIR / measure / f"{year}.yaml"
-    with path.open("r", encoding="utf-8") as f:
+def load_column_mapping(measure: str, year: int, version: str) -> dict:
+    with (COLUMN_METADATA_DIR / measure / f"{year}.yaml").open("r") as f:
         data = safe_load(f)
     for dataset in data:
         if dataset["version"] == version:
             return dataset["columns"]
-    raise ValueError(f"No column mapping for {measure} {year} version {version!r} in {path}.")
 
-
-def find_file(
-    measure: str,
-    year: int,
-    version: str,
-    ext: str,
-    *,
-    raw_data_dir: Path = RAW_DATA_DIR,
-) -> Path:
-    data_dir = raw_data_dir / measure / str(year) / version
-    data_files = sorted(data_dir.glob(ext))
-    if len(data_files) != 1:
-        raise ValueError(
-            f'Expected exactly 1 file matching "{ext}" in "{data_dir}", '
-            f"found {len(data_files)}: {data_files}"
-        )
-    return data_files[0]
-
-
-def _normalize_county_fips(series: pd.Series) -> pd.Series:
-    """Normalize integer or string county FIPS codes to 5-digit nullable Arrow strings."""
-    norm = normalize_fips_series(series)
-    padded = [
-        None if (val is None or pd.isna(val)) else (val.zfill(5) if val.isdigit() else val)
-        for val in norm.tolist()
-    ]
-    return pd.Series(padded, index=series.index, dtype=pd.ArrowDtype(pa.string()))
-
-
-def _load_ers_workbook(
-    measure: str,
-    year: int,
-    version: str | None = None,
-    *,
-    sheet_name: str | int = 0,
-    data_file: Path | None = None,
-    raw_data_dir: Path = RAW_DATA_DIR,
-    manifest_path: Path = MANIFEST_PATH,
-) -> pd.DataFrame:
-    resolved_version = (
-        version
-        if version is not None
-        else get_manifest_version(measure, year, manifest_path=manifest_path)
+def find_file(measure: str, year: int, version: str, ext: str) -> Path:    
+    data_dir = RAW_DATA_DIR / measure / str(year) / version
+    data_file = list(data_dir.glob(ext))
+    assert len(data_file) == 1, (
+        f'Expected only 1 file with extension "{ext}" in "{data_dir}" '
+        f'but found:\n{data_file}'
     )
-    metadata = load_column_mapping(measure, year, resolved_version)
-    dtypes = {col["raw_name"]: f"{col['dtype']}[pyarrow]" for col in metadata}
-    mapping = {col["raw_name"]: col["name"] for col in metadata}
-
-    resolved_file = (
-        Path(data_file)
-        if data_file is not None
-        else find_file(measure, year, resolved_version, "*.xls*", raw_data_dir=raw_data_dir)
-    )
-    df = pd.read_excel(
-        resolved_file,
-        sheet_name=sheet_name,
-        engine="calamine",
-        dtype_backend="pyarrow",
-        dtype=dtypes,
-    )
-    for col, dtype in dtypes.items():
-        if dtype == "string[pyarrow]":
-            df[col] = df[col].astype(pd.ArrowDtype(pa.string()))
-
-    df = df.loc[:, list(mapping.keys())].rename(columns=mapping)
-    fips = _normalize_county_fips(df["ers_fips_code"])
-    df["ers_fips_code"] = fips
-    df.insert(0, "county_fips", fips)
-    df["jurisdiction_name"] = df["jurisdiction_name"].str.strip().str.upper()
-    return df
+    data_file = data_file[0]
+    return data_file
+    
+PROCESSING_FNS: dict[(str,int), callable] = {}
 
 
-PROCESSING_FNS: dict[tuple[str, int], Callable[..., pd.DataFrame]] = {}
-
-
-def register_cleaning_function(measure: str, year: int):
-    def decorator(func: Callable[..., pd.DataFrame]) -> Callable[..., pd.DataFrame]:
+def register_cleaning_function(measure, year):
+    def decorator(func):
         PROCESSING_FNS[(measure, year)] = func
         return func
 
@@ -222,362 +44,138 @@ def register_cleaning_function(measure: str, year: int):
 
 
 @register_cleaning_function("RUCC", 2023)
-def clean_rucc_2023(
-    data_file: Path | None = None,
-    *,
-    raw_data_dir: Path = RAW_DATA_DIR,
-) -> pd.DataFrame:
-    df = _load_ers_workbook("RUCC", 2023, data_file=data_file, raw_data_dir=raw_data_dir)
-    df["is_in_metro_2023"] = (
-        df["rural_urban_continuum_desc_2023"]
-        .str.startswith("Metro")
-        .where(df["rural_urban_continuum_code_2023"].notna())
+def clean_rucc_2023():
+    # Load metadata
+    data_measure = 'RUCC'
+    data_year = 2023
+    data_ver = "2024-01-22"
+    data_ext = '*.xls*' 
+    
+    metadata = load_column_mapping(data_measure, data_year, data_ver)    
+    
+    # Preprocess metadata columns
+    dtypes = {col["raw_name"]: f"{col['dtype']}[pyarrow]" for col in metadata}
+    mapping = {col["raw_name"]: col["name"] for col in metadata}
+
+    # Load file and rename columns    
+    data_file = find_file(data_measure, data_year, data_ver, data_ext)
+    df = pd.read_excel(
+        data_file,
+        engine="calamine",
+        dtype_backend="pyarrow",
+        dtype=dtypes,
+        na_values=["Does not apply", "Data not available", "Valid skip"],
     )
+    
+    for col in dtypes:
+        if dtypes[col] == "string[pyarrow]":
+            df[col] = df[col].astype(pd.ArrowDtype(pa.string()))
+
+    df = df.loc[:, mapping.keys()].rename(columns=mapping)
+
+    # Proces specific columbs
+    df['is_in_metro_2023'] = df['rural_urban_continuum_desc_2023'].str.startswith('Metro')
+    df['jurisdiction_name'] = df['jurisdiction_name'].str.strip().str.upper()
+    
     return df
 
 
 @register_cleaning_function("UIC", 2024)
-def clean_uic_2024(
-    data_file: Path | None = None,
-    *,
-    raw_data_dir: Path = RAW_DATA_DIR,
-) -> pd.DataFrame:
-    return _load_ers_workbook("UIC", 2024, data_file=data_file, raw_data_dir=raw_data_dir)
+def clean_uic_2024():
+    # Load metadata
+    data_measure = 'UIC'
+    data_year = 2024
+    data_ver = "2024-12-13"
+    data_ext = '*.xls*' 
+    
+    metadata = load_column_mapping(data_measure, data_year, data_ver)    
+    
+    # Preprocess metadata columns
+    dtypes = {col["raw_name"]: f"{col['dtype']}[pyarrow]" for col in metadata}
+    mapping = {col["raw_name"]: col["name"] for col in metadata}
 
+    # Load file and rename columns    
+    data_file = find_file(data_measure, data_year, data_ver, data_ext)
+    df = pd.read_excel(
+        data_file,
+        engine="calamine",
+        dtype_backend="pyarrow",
+        dtype=dtypes,
+        na_values=["Does not apply", "Data not available", "Valid skip"],
+    )
+    
+    for col in dtypes:
+        if dtypes[col] == "string[pyarrow]":
+            df[col] = df[col].astype(pd.ArrowDtype(pa.string()))
 
-@register_cleaning_function("ERSCT", 2025)
-def clean_ersct_2025(
-    data_file: Path | None = None,
-    *,
-    raw_data_dir: Path = RAW_DATA_DIR,
-) -> pd.DataFrame:
-    """Clean 2025 USDA ERS County Typology Codes (preserves CT legacy & Planning Region rows)."""
-    df = _load_ers_workbook(
-        "ERSCT",
-        2025,
-        sheet_name=ERSCT_2025_SHEET,
-        data_file=data_file,
-        raw_data_dir=raw_data_dir,
-    )
-    for col in ("metro_2023", *ERSCT_2025_TYPOLOGY_COLS):
-        if col in df.columns:
-            df[col] = df[col].mask(df[col] == ERSCT_2025_NOT_AVAILABLE, pd.NA)
-    if "persistent_poverty_1721" in df.columns:
-        df["persistent_poverty_1721"] = df["persistent_poverty_1721"].mask(
-            df["persistent_poverty_1721"] == ERSCT_2025_NOT_DETERMINED, pd.NA
-        )
-    # Explicitly tag dual-vintage Connecticut county rows (09001-09015 vs 09110-09190) so
-    # direct table consumers can filter by geo_vintage without double-counting CT.
-    legacy_ct = frozenset({"09001", "09003", "09005", "09007", "09009", "09011", "09013", "09015"})
-    df["geo_vintage"] = pd.Series(
-        [
-            "2020_legacy" if str(f) in legacy_ct else "2022_modern"
-            for f in df["county_fips"].astype("string").fillna("").tolist()
-        ],
-        index=df.index,
-        dtype=pd.ArrowDtype(pa.string()),
-    )
+    df = df.loc[:, mapping.keys()].rename(columns=mapping)
+
+    # Proces specific columbs
+    df['jurisdiction_name'] = df['jurisdiction_name'].str.strip().str.upper()
+    
     return df
 
 
-def _validate_ers_county_fips(df: pd.DataFrame, *, label: str) -> pd.DataFrame:
-    """Normalize and enforce non-null, unique `county_fips` keys on an ERS DataFrame."""
-    out = df.copy()
-    if "county_fips" in out.columns:
-        key_col = "county_fips"
-    elif "ers_fips_code" in out.columns:
-        key_col = "ers_fips_code"
-    else:
-        raise ValueError(f"{label} missing required 'county_fips' or 'ers_fips_code' column.")
-    norm = _normalize_county_fips(out[key_col])
-    null_or_blank = norm.isna() | norm.str.strip().eq("").fillna(True)
-    if null_or_blank.any():
-        raise ValueError(
-            f"{label} contains {int(null_or_blank.sum())} null or blank county_fips key(s)."
-        )
-    if norm.duplicated().any():
-        dups = sorted(norm.loc[norm.duplicated()].unique().tolist())[:5]
-        raise ValueError(f"{label} contains duplicate county_fips key(s): {dups}")
-    out["county_fips"] = norm
-    return out
-
-
-def combine_ers_datasets(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
-    """Outer-join cleaned ERS measure tables on validated unique 5-digit `county_fips`."""
-    if not frames:
-        raise ValueError("combine_ers_datasets requires at least one ERS DataFrame.")
-
-    meta_cols = ("ers_fips_code", "jurisdiction_name", "state_abbr")
-    combined = _validate_ers_county_fips(frames[0], label="ERS frame 0")
-
-    for idx, frame in enumerate(frames[1:], start=1):
-        right = _validate_ers_county_fips(frame, label=f"ERS frame {idx}")
-        value_cols = [c for c in right.columns if c not in (*meta_cols, "county_fips")]
-        right_meta = right[[c for c in ("county_fips", *meta_cols) if c in right.columns]]
-        combined = combined.merge(
-            right[["county_fips", *value_cols]],
-            on="county_fips",
-            how="outer",
-            validate="one_to_one",
-        )
-        # Backfill metadata columns for counties only present in later measures (e.g. CT legacy).
-        meta_lookup = right_meta.set_index("county_fips")
-        for mcol in meta_cols:
-            if mcol in combined.columns and mcol in meta_lookup.columns:
-                mapped = combined["county_fips"].map(meta_lookup[mcol])
-                combined[mcol] = combined[mcol].fillna(mapped).astype(pd.ArrowDtype(pa.string()))
-
-    combined = combined.sort_values("county_fips", kind="mergesort").reset_index(drop=True)
-    if not combined["county_fips"].is_unique:
-        raise ValueError("Combined ERS dataset has duplicate county_fips.")
-    return combined
-
-
-def _compute_vintage_applicable(df: pd.DataFrame) -> pd.Series:
-    """Flag rows where modern 2023–2025 ERS classifications apply (``Year >= 2020``)."""
-    year_col = "Year" if "Year" in df.columns else ("year" if "year" in df.columns else None)
-    if year_col is None:
-        return pd.Series([pd.NA] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
-    years = pd.to_numeric(df[year_col], errors="coerce").astype("Int64")
-    return years.ge(ERS_VINTAGE_MIN_YEAR).astype(pd.ArrowDtype(pa.bool_()))
-
-
-def _compute_fips_shift_erratum_flag(
-    df: pd.DataFrame,
-    *,
-    errata_df: pd.DataFrame | None = None,
-) -> pd.Series:
-    """Flag EAVS rows matching a multi-jurisdiction/statewide `FIPSCode`-shift erratum."""
-    year_col = "Year" if "Year" in df.columns else ("year" if "year" in df.columns else None)
-    state_col = (
-        "State_Abbr"
-        if "State_Abbr" in df.columns
-        else ("state_abbr" if "state_abbr" in df.columns else None)
-    )
-    if year_col is None or state_col is None or df.empty:
-        return pd.Series([False] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
-
-    flagged_pairs = set(extract_fips_shift_errata(errata_df))
-    if not flagged_pairs:
-        return pd.Series([False] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
-
-    years = pd.to_numeric(df[year_col], errors="coerce").astype("Int64")
-    states = df[state_col].astype("string").str.strip().str.upper()
-    flags = [
-        (str(st), int(yr)) in flagged_pairs
-        if (st is not None and not pd.isna(st) and yr is not None and not pd.isna(yr))
-        else False
-        for st, yr in zip(states.tolist(), years.tolist(), strict=True)
-    ]
-    return pd.Series(flags, index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
-
-
-def _mask_series_nullable(series: pd.Series, mask: np.ndarray) -> pd.Series:
-    """Mask entries where ``mask`` is True to NA while preserving nullable dtypes."""
-    if isinstance(series.dtype, pd.ArrowDtype) or pd.api.types.is_extension_array_dtype(
-        series.dtype
-    ):
-        return series.mask(mask, pd.NA)
-    if pd.api.types.is_bool_dtype(series.dtype):
-        return series.astype(pd.ArrowDtype(pa.bool_())).mask(mask, pd.NA)
-    if pd.api.types.is_integer_dtype(series.dtype):
-        return series.astype(pd.ArrowDtype(pa.int64())).mask(mask, pd.NA)
-    return series.mask(mask, np.nan)
-
-
-def merge_ERS_to_EAVS(
-    ers_df: pd.DataFrame,
-    eavs_df: pd.DataFrame,
-    *,
-    geo_bridge_df: pd.DataFrame | None = None,
-    include_all_eavs_cols: bool = False,
-    mask_pre_2020: bool = True,
-    errata_df: pd.DataFrame | None = None,
-) -> pd.DataFrame:
-    """Left-join county-level ERS metadata onto EAVS rows with bitemporal vintage coalescing.
-
-    When ``geo_bridge_df`` is provided—or auto-built in memory when ``geo_bridge_df is None``,
-    ``county_fips_2020`` / ``county_fips_2022`` are absent, and the 4 EAVS identifier columns
-    (``Year``, ``State_Abbr``, ``FIPSCode``, ``Jurisdiction_Name``) exist—joins primarily on
-    ``county_fips_2022`` (falling back to ``county_fips``) and coalesces any ``<NA>`` ERS
-    columns from ``county_fips_2020`` where the two vintages differ, ensuring Connecticut's
-    169 towns receive all 14 ERSCT 2025 metrics across both Planning Region (``09110–09190``)
-    and legacy county (``09001–09015``) rows.
-
-    Fails closed (``ValueError``) if ``ers_df`` contains null/blank or duplicate ``county_fips``
-    keys and validates ``many_to_one`` join cardinality on both primary and fallback merges.
-
-    When ``mask_pre_2020=True`` (default), masks all joined ERS value columns to ``<NA>`` on
-    rows where ``ers_vintage_applicable == False`` (``Year < 2020``) so modern 2023–2025
-    classifications are never silently projected onto 2004–2018 elections while preserving every
-    EAVS row. Pass ``mask_pre_2020=False`` to opt in to pre-2020 projections.
-
-    Emits ``ers_fips_shift_erratum_flag`` (Arrow boolean) flagging state-year rows affected by
-    upstream multi-jurisdiction/statewide ``FIPSCode``-shift errata from
-    ``eavs/assets/upstream_errata.csv`` (such as ``VT_S_TOWN_FIPS_SHIFT`` in 2014/2016/2020/2024).
-
-    Emits a slim join table by default (``include_all_eavs_cols=False``) containing EAVS and
-    geo-bridge identifier columns, ``ers_vintage_applicable`` (``Year >= 2020``),
-    ``ers_fips_shift_erratum_flag``, and all ERS value columns. Pass ``include_all_eavs_cols=True``
-    to retain all input EAVS columns.
-    """
+def merge_ERS_to_EAVS(ers_df: pd.DataFrame, eavs_df: pd.DataFrame) -> pd.DataFrame:
+    """Left-join county-level ERS metadata onto EAVS rows via 5-digit county_fips."""
     index_name = eavs_df.index.name
-    working = eavs_df.reset_index() if index_name is not None else eavs_df.reset_index(drop=True)
-
-    if geo_bridge_df is not None:
-        working = align_eavs_geo_bridge(working, geo_bridge_df, bridge_cols=_BRIDGE_COLS)
-    elif (
-        "county_fips_2020" not in working.columns
-        and "county_fips_2022" not in working.columns
-        and _EAVS_BRIDGE_ID_COLS.issubset(working.columns)
-    ):
-        working = align_eavs_geo_bridge(working, None, bridge_cols=_BRIDGE_COLS)
-
+    working = eavs_df.reset_index() if index_name is not None else eavs_df.copy()
     fips_col = "FIPSCode" if "FIPSCode" in working.columns else "fips_code"
     state_col = "State_Abbr" if "State_Abbr" in working.columns else "state_abbr"
-    jname_col = (
-        "Jurisdiction_Name" if "Jurisdiction_Name" in working.columns else "jurisdiction_name"
-    )
-
-    if "county_fips_2022" in working.columns:
-        working["county_fips_2022"] = _normalize_county_fips(working["county_fips_2022"])
-    if "county_fips_2020" in working.columns:
-        working["county_fips_2020"] = _normalize_county_fips(working["county_fips_2020"])
 
     if "county_fips" not in working.columns:
-        if "county_fips_2022" in working.columns:
-            working["county_fips"] = working["county_fips_2022"]
-        else:
-            state_series = working[state_col] if state_col in working.columns else None
-            jname_series = working[jname_col] if jname_col in working.columns else None
-            working["county_fips"] = derive_county_fips(
-                working[fips_col], state_series, jname_series
-            )
+        state_series = working[state_col] if state_col in working.columns else None
+        working["county_fips"] = derive_county_fips(working[fips_col], state_series)
     else:
-        working["county_fips"] = _normalize_county_fips(working["county_fips"])
+        working["county_fips"] = working["county_fips"].astype(pd.ArrowDtype(pa.string()))
 
-    primary_key = (
-        working["county_fips_2022"].fillna(working["county_fips"])
-        if "county_fips_2022" in working.columns
-        else working["county_fips"]
-    )
-    fips_2020 = working["county_fips_2020"] if "county_fips_2020" in working.columns else None
-
-    ers_clean = _validate_ers_county_fips(ers_df, label="ers_df")
+    ers_clean = ers_df.copy()
+    ers_clean["county_fips"] = normalize_fips_series(ers_clean["ers_fips_code"])
     drop_cols = [c for c in ("ers_fips_code", "jurisdiction_name", "state_abbr") if c in ers_clean]
-    ers_clean = ers_clean.drop(columns=drop_cols)
-    ers_value_cols = [c for c in ers_clean.columns if c != "county_fips"]
+    ers_clean = ers_clean.drop(columns=drop_cols).drop_duplicates(subset=["county_fips"])
 
-    ers_keyed = ers_clean.rename(columns={"county_fips": "_ers_join_key"})
-    merged = (
-        working.assign(_ers_join_key=primary_key)
-        .merge(ers_keyed, on="_ers_join_key", how="left", validate="many_to_one")
-        .drop(columns=["_ers_join_key"])
+    merged = working.merge(ers_clean, on="county_fips", how="left")
+    assert len(merged) == len(working), (
+        f"ERS merge changed row count: {len(working)}->{len(merged)}"
     )
-    if len(merged) != len(working):
-        raise ValueError(f"ERS merge changed row count: {len(working)}->{len(merged)}")
-
-    if fips_2020 is not None and ers_value_cols:
-        need_fallback = fips_2020.notna() & fips_2020.ne(primary_key).fillna(True)
-        if need_fallback.any():
-            fb_idx = merged.index[need_fallback]
-            fb_frame = pd.DataFrame(
-                {
-                    "_ers_join_key": pd.Series(
-                        fips_2020.loc[need_fallback].to_numpy(),
-                        index=fb_idx,
-                        dtype=pd.ArrowDtype(pa.string()),
-                    )
-                },
-                index=fb_idx,
-            )
-            fb_joined = fb_frame.merge(
-                ers_keyed, on="_ers_join_key", how="left", validate="many_to_one"
-            )
-            fb_joined.index = fb_idx
-            for col in ers_value_cols:
-                fb_vals = fb_joined[col]
-                fill_mask = merged.loc[fb_idx, col].isna() & fb_vals.notna()
-                if fill_mask.any():
-                    merged.loc[fb_idx[fill_mask.to_numpy(dtype=bool)], col] = fb_vals.loc[fill_mask]
-
-    merged["ers_vintage_applicable"] = _compute_vintage_applicable(merged)
-    merged["ers_fips_shift_erratum_flag"] = _compute_fips_shift_erratum_flag(
-        merged, errata_df=errata_df
-    )
-    if mask_pre_2020 and ers_value_cols:
-        pre_2020_mask = (
-            merged["ers_vintage_applicable"].eq(False).fillna(False).to_numpy(dtype=bool)
-        )
-        if pre_2020_mask.any():
-            for col in ers_value_cols:
-                merged[col] = _mask_series_nullable(merged[col], pre_2020_mask)
-
-    if not include_all_eavs_cols:
-        slim_ids = [c for c in _SLIM_EAVS_ID_COLS if c in merged.columns]
-        if index_name and index_name in merged.columns and index_name not in slim_ids:
-            slim_ids.insert(0, index_name)
-        keep_cols = list(
-            dict.fromkeys(
-                [
-                    *slim_ids,
-                    "ers_vintage_applicable",
-                    "ers_fips_shift_erratum_flag",
-                    *ers_value_cols,
-                ]
-            )
-        )
-        merged = merged.loc[:, keep_cols]
-
     return merged.set_index(index_name) if index_name and index_name in merged.columns else merged
 
-
-def run_ers_clean(
-    *,
-    raw_data_dir: Path = RAW_DATA_DIR,
-    proc_data_dir: Path = PROC_DATA_DIR,
-) -> dict[tuple[str, int], Path]:
-    """Clean all registered USDA ERS workbooks into canonical per-measure Parquet tables."""
-    written: dict[tuple[str, int], Path] = {}
+def main():
+    ers_df = None
     for (measure, year), fn in PROCESSING_FNS.items():
         logger.info(f"Cleaning {measure} data for {year}")
-        cleaned_df = fn(raw_data_dir=raw_data_dir)
+        cleaned_df = fn()
+        
+        # Write out intermediate
+        interim_output_dir = PROC_DATA_DIR / measure        
+        interim_output_dir.mkdir(parents=True, exist_ok=True)
+        interim_output_path_base = interim_output_dir / f"{year}"
+        
+        cleaned_df.to_csv(interim_output_path_base.with_suffix(".csv"), index=False)
+        cleaned_df.to_parquet(interim_output_path_base.with_suffix(".parquet"), index=False)
 
-        output_path = Path(proc_data_dir) / measure / f"{year}.parquet"
-        written[(measure, year)] = write_parquet_atomic(
-            cleaned_df, output_path, single_row_group=True
-        )
-        logger.info(
-            f"Saved canonical USDA ERS {measure} {year} parquet "
-            f"({len(cleaned_df):,} rows, {len(cleaned_df.columns)} cols): {output_path}"
-        )
-    return written
+        # Save to `ers_df`
+        if ers_df is None:
+            ers_df = cleaned_df
+        else:
+            ers_df = ers_df.merge(cleaned_df, how='inner')
 
+    # Maximize number of counties with valid values across all ERS sources 
+    ers_df = ers_df.dropna(how='any')
+    
+    # Load combined EAVS data
+    eavs_df = pd.read_parquet(PROJ_CLEANED_DATA_DIR / 'combined.parquet')
+    eavs_df['jurisdiction_name'] = eavs_df['jurisdiction_name'].str.strip().str.upper()
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Clean USDA ERS RUCC (2023), UIC (2024), and ERSCT (2025) canonical county tables."
-        )
-    )
-    parser.add_argument(
-        "--raw-dir",
-        type=Path,
-        default=RAW_DATA_DIR,
-        help="Input root directory containing raw USDA ERS Excel workbooks.",
-    )
-    parser.add_argument(
-        "--proc-dir",
-        type=Path,
-        default=PROC_DATA_DIR,
-        help="Output directory for canonical per-measure processed USDA ERS Parquet files.",
-    )
-    args = parser.parse_args(argv)
-    run_ers_clean(
-        raw_data_dir=args.raw_dir,
-        proc_data_dir=args.proc_dir,
-    )
+    # Merge data
+    eavs_df = merge_ERS_to_EAVS(ers_df, eavs_df)
 
-
+    # Save data
+    PROJ_ENRICHED_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    out_path_base = PROJ_ENRICHED_DATA_DIR / "enr_eavs"
+    
+    eavs_df.to_csv(out_path_base.with_suffix(".csv"), index=True)
+    eavs_df.to_parquet(out_path_base.with_suffix(".parquet"), index=True)
+    
 if __name__ == "__main__":
     main()

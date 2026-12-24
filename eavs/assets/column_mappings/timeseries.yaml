@@ -24,10 +24,10 @@ columns:
     dtype: int64
 
   - raw_name: turnout_ed
-    dtype: float64
+    dtype: int64
 
   - raw_name: turnout_uocava
-    dtype: float64
+    dtype: int64
 
   - raw_name: turnout_mail
     dtype: int64
@@ -69,15 +69,6 @@ columns:
     dtype: int64
 
   - raw_name: reg_outjurischng
-    dtype: int64
-
-  - raw_name: reg_oth1
-    dtype: int64
-
-  - raw_name: reg_oth2
-    dtype: int64
-
-  - raw_name: reg_oth3
     dtype: int64
 
   # --- Section A: Registration by channel ---
@@ -151,54 +142,6 @@ columns:
     dtype: int64
 
   - raw_name: regrej_stagncy
-    dtype: int64
-
-  - raw_name: regtot_automatic
-    dtype: int64
-
-  - raw_name: regrej_automatic
-    dtype: int64
-
-  - raw_name: regtot_recruit
-    dtype: int64
-
-  - raw_name: regrej_recruit
-    dtype: int64
-
-  - raw_name: regtot_nonnvra
-    dtype: int64
-
-  - raw_name: regrej_nonnvra
-    dtype: int64
-
-  - raw_name: regtot_drives
-    dtype: int64
-
-  - raw_name: regrej_drives
-    dtype: int64
-
-  - raw_name: regtot_polls
-    dtype: int64
-
-  - raw_name: regrej_polls
-    dtype: int64
-
-  - raw_name: regtot_oth1
-    dtype: int64
-
-  - raw_name: regtot_oth2
-    dtype: int64
-
-  - raw_name: regtot_oth3
-    dtype: int64
-
-  - raw_name: regrej_oth1
-    dtype: int64
-
-  - raw_name: regrej_oth2
-    dtype: int64
-
-  - raw_name: regrej_oth3
     dtype: int64
 
   # --- Section A: Confirmation notices ---
@@ -298,30 +241,6 @@ columns:
   - raw_name: mail_rej_noapp
     dtype: int64
 
-  - raw_name: mail_rej_nosecrenvel
-    dtype: int64
-
-  - raw_name: mail_rej_postmark
-    dtype: int64
-
-  - raw_name: mail_rej_ineligible
-    dtype: int64
-
-  - raw_name: mail_rej_noeosign
-    dtype: int64
-
-  - raw_name: mail_rej_oth1
-    dtype: int64
-
-  - raw_name: mail_rej_oth2
-    dtype: int64
-
-  - raw_name: mail_rej_oth3
-    dtype: int64
-
-  - raw_name: mail_rej_oth4
-    dtype: int64
-
   # --- Section E: Provisional ballots ---
   - raw_name: prov_tot
     dtype: int64
@@ -367,167 +286,4 @@ columns:
     dtype: int64
 
   - raw_name: prov_rej_alreadyvoted
-    dtype: int64
-
-  - raw_name: prov_rej_tot
-    dtype: int64
-
-  - raw_name: prov_rej_oth1
-    dtype: int64
-
-  - raw_name: prov_rej_oth2
-    dtype: int64
-
-  - raw_name: prov_rej_oth3
-    dtype: int64
-
-  - raw_name: prov_rej_oth4
-    dtype: int64
-
-  # --- Section B: UOCAVA ---
-  - raw_name: trans_tot
-    dtype: float64
-
-  - raw_name: retrn_tot
-    dtype: float64
-
-  - raw_name: count_tot
-    dtype: float64
-
-  - raw_name: rej_tot
-    dtype: float64
-
-  - raw_name: rej_late_tot
-    dtype: int64
-
-  - raw_name: rej_sign_tot
-    dtype: int64
-
-  - raw_name: rej_postmark_tot
-    dtype: int64
-
-  - raw_name: rej_oth_tot
-    dtype: int64
-
-  - raw_name: fpca_tot
-    dtype: int64
-
-  - raw_name: fpca_rej_tot
-    dtype: int64
-
-  - raw_name: fwab_rec_tot
-    dtype: float64
-
-  - raw_name: fwab_count_tot
-    dtype: float64
-
-  - raw_name: fwab_rej_tot
-    dtype: int64
-
-  # --- Section C: Mail ballot curing (2022/2024) ---
-  - raw_name: mail_cure_tot
-    dtype: int64
-
-  - raw_name: mail_cure_count
-    dtype: int64
-
-  - raw_name: mail_cure_rej
-    dtype: int64
-
-  # --- Section C: Ballot drop boxes (2022+) ---
-  - raw_name: dropbox_tot
-    dtype: int64
-
-  - raw_name: dropbox_ed_tot
-    dtype: int64
-
-  - raw_name: dropbox_ev_tot
-    dtype: int64
-
-  - raw_name: mail_ret_dropbox_tot
-    dtype: int64
-
-  # --- Section A: Confirmation notices (additional dispositions & 2024 reasons) ---
-  - raw_name: confnotc_nochange
-    dtype: int64
-
-  - raw_name: confnotc_update
-    dtype: int64
-
-  - raw_name: confnotc_invalid
-    dtype: int64
-
-  - raw_name: confrsn_undeliv
-    dtype: int64
-
-  - raw_name: confrsn_moved
-    dtype: int64
-
-  - raw_name: confrsn_novote
-    dtype: int64
-
-  - raw_name: confrsn_convic
-    dtype: int64
-
-  - raw_name: confrsn_voterreq
-    dtype: int64
-
-  - raw_name: confrsn_incomp
-    dtype: int64
-
-  - raw_name: confrsn_death
-    dtype: int64
-
-  - raw_name: confrsn_license
-    dtype: int64
-
-  - raw_name: confrsn_nocontct
-    dtype: int64
-
-  - raw_name: confrsn_routine
-    dtype: int64
-
-  - raw_name: confrsn_duplicate
-    dtype: int64
-
-  - raw_name: confrsn_oth1
-    dtype: int64
-
-  - raw_name: confrsn_oth2
-    dtype: int64
-
-  - raw_name: confrsn_oth3
-    dtype: int64
-
-  # --- Section A: Same-Day Registration ---
-  - raw_name: sdr_tot
-    dtype: int64
-
-  - raw_name: sdr_ed
-    dtype: int64
-
-  - raw_name: sdr_noed
-    dtype: int64
-
-  # --- Section D: Poll workers ---
-  - raw_name: pworker_tot
-    dtype: float64
-
-  - raw_name: pworker_ed
-    dtype: int64
-
-  - raw_name: pworker_ev
-    dtype: int64
-
-  - raw_name: pworker_new
-    dtype: int64
-
-  - raw_name: pworker_recruit
-    dtype: string
-
-  # --- Section F: Voting equipment & electronic poll books ---
-  - raw_name: drenovvpat_use
-    dtype: int64
-
-  - raw_name: epb_use
     dtype: int64

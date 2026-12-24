@@ -1,7 +1,3 @@
-from __future__ import annotations
-
-import argparse
-from collections.abc import Sequence
 from pathlib import Path
 
 from loguru import logger
@@ -11,14 +7,16 @@ import pyarrow as pa
 from yaml import safe_load
 
 from eavs.config import CLEANED_DATA_DIR, RAW_DATA_DIR
-from eavs.fips import (
-    assign_eavs_row_id,
-    derive_county_fips,
-    normalize_fips_series,
-    normalize_state_full,
-)
-from eavs.io import to_arrow_string, write_parquet_atomic
-from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize
+from eavs.fips import derive_county_fips, normalize_fips_series, normalize_state_full
+from eavs.sentinels import ID_COLUMNS, clean_sentinels
+
+PARQUET_KWARGS = {
+    "index": False,
+    "engine": "pyarrow",
+    "compression": "zstd",
+    "compression_level": 3,
+    "write_statistics": True,
+}
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
 
@@ -42,8 +40,13 @@ def load_column_mapping(year: str, version: str) -> list:
         return []
     with config_file.open("r") as f:
         data = safe_load(f)
-    if isinstance(data, dict) and "columns" in data and data.get("version") == version:
-        return data.get("columns", [])
+    if isinstance(data, dict) and "columns" in data:
+        if data.get("version") == version:
+            return data.get("columns", [])
+    if isinstance(data, list):
+        for dataset in data:
+            if dataset.get("version") == version:
+                return dataset.get("columns", [])
     raise RuntimeError(
         f"Mapping file {config_file} exists but contains no entry for version '{version}'. "
         "Check that the YAML has a matching `version:` key."
@@ -53,8 +56,6 @@ def load_column_mapping(year: str, version: str) -> list:
 def clean_timeseries(
     raw_path: Path | None = None,
     out_path: Path | None = None,
-    *,
-    raw_dir: Path | None = None,
 ) -> pd.DataFrame:
     """Clean the EAVS timeseries dataset (version 2.0, covering 2004–2024).
 
@@ -63,8 +64,8 @@ def clean_timeseries(
     writes `data/cleaned/timeseries.parquet`. Columns are kept as EAC stem names;
     no renaming is done.
 
-    Pandera schema validation runs fail-fast against
-    `eavs/assets/timeseries_process_schema.yaml` before writing outputs.
+    Missing-data codes become empty. The result is checked against
+    `eavs/assets/timeseries_process_schema.yaml`; a failure stops the run.
     """
     year = "timeseries"
     version = "2.0"
@@ -88,8 +89,7 @@ def clean_timeseries(
         data_path = Path(raw_path)
     else:
         # Find raw file — exactly one spreadsheet must be present in the version folder.
-        raw_root = RAW_DATA_DIR if raw_dir is None else Path(raw_dir)
-        raw_ts_dir = raw_root / "timeseries" / version
+        raw_ts_dir = RAW_DATA_DIR / "timeseries" / version
         # Exclude _Appended_Labels variants — same data, different column-naming convention,
         # not used by this pipeline.
         files = (
@@ -98,7 +98,6 @@ def clean_timeseries(
                 for f in raw_ts_dir.glob("*")
                 if f.suffix.lower() in (".csv", ".xls", ".xlsx")
                 and "_Appended_Labels" not in f.name
-                and not f.name.startswith("~$")
             ]
             if raw_ts_dir.exists()
             else []
@@ -133,7 +132,10 @@ def clean_timeseries(
     # Post-load type enforcement for string columns (Arrow compatibility fix).
     for raw_col in string_raw_names:
         if raw_col in df.columns:
-            df[raw_col] = to_arrow_string(df[raw_col])
+            try:
+                df[raw_col] = df[raw_col].astype(pd.ArrowDtype(pa.string()))
+            except Exception as e:
+                logger.warning(f"Arrow string cast failed for column '{raw_col}': {e}")
 
     # Load-time check: every column listed in the YAML must exist in the file.
     all_raw_names = [col["raw_name"] for col in metadata]
@@ -145,48 +147,32 @@ def clean_timeseries(
             "Check that the timeseries.yaml raw_name values match the actual file columns."
         )
 
-    # Use Arrow int64 for Year before county_fips / eavs_row_id so overrides match cleanly.
-    if "Year" in df.columns:
-        df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
-
     # Preserve full jurisdiction FIPS codes and derive 5-digit county_fips for joins.
     if "FIPSCode" in df.columns:
         df["FIPSCode"] = normalize_fips_series(df["FIPSCode"])
         county_fips = derive_county_fips(
-            df["FIPSCode"],
-            df["State_Abbr"] if "State_Abbr" in df.columns else None,
-            df["Jurisdiction_Name"] if "Jurisdiction_Name" in df.columns else None,
-            year=df["Year"] if "Year" in df.columns else None,
+            df["FIPSCode"], df["State_Abbr"] if "State_Abbr" in df.columns else None
         )
         df.insert(df.columns.get_loc("FIPSCode") + 1, "county_fips", county_fips)
 
     df = normalize_state_full(df)
 
-    # Assign deterministic intra-build eavs_row_id BEFORE sentinel/anomaly extraction so
-    # timeseries.parquet and sidecar ledgers share an exact 1:1 row key.
-    if {"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"}.issubset(df.columns):
-        df.insert(0, "eavs_row_id", assign_eavs_row_id(df))
+    # Use Arrow int64 for Year so boolean masks match the Arrow column backend.
+    if "Year" in df.columns:
+        df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
 
     tracked_numeric = [
         c["raw_name"]
         for c in metadata
         if not c.get("dtype", "").startswith("str") and c["raw_name"] != "Year"
     ]
-    df, missingness_df, anomalies_df, sentinel_ledger_df = clean_sentinels_and_summarize(
-        df, summary_cols=None, numeric_hint_cols=tracked_numeric
-    )
+    df, anomalies_df = clean_sentinels(df, numeric_hint_cols=tracked_numeric)
     if not anomalies_df.empty:
         logger.warning(f"Quarantined {len(anomalies_df)} non-sentinel negative value(s).")
 
     sort_cols = [c for c in ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name") if c in df]
     if sort_cols:
-        order = (
-            df.reset_index(drop=True)
-            .sort_values(sort_cols, kind="mergesort", na_position="last")
-            .index.to_numpy()
-        )
-        df = df.iloc[order].reset_index(drop=True)
-        sentinel_ledger_df = sentinel_ledger_df.iloc[order].reset_index(drop=True)
+        df = df.sort_values(sort_cols, kind="mergesort", na_position="last").reset_index(drop=True)
 
     # Fail fast on any surviving negative numeric values or Pandera schema errors.
     neg_cols = {
@@ -207,60 +193,19 @@ def clean_timeseries(
     target_path = (
         Path(out_path) if out_path is not None else CLEANED_DATA_DIR / "timeseries.parquet"
     )
-    write_parquet_atomic(df, target_path, single_row_group=True)
-    write_parquet_atomic(
-        missingness_df,
-        target_path.with_name(f"{target_path.stem}_missingness.parquet"),
-        single_row_group=True,
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(target_path, **PARQUET_KWARGS)
+    anomalies_df.to_parquet(
+        target_path.with_name(f"{target_path.stem}_negative_anomalies.parquet"), **PARQUET_KWARGS
     )
-    write_parquet_atomic(
-        sentinel_ledger_df,
-        target_path.with_name(f"{target_path.stem}_sentinels.parquet"),
-        single_row_group=True,
-    )
-    write_parquet_atomic(
-        anomalies_df,
-        target_path.with_name(f"{target_path.stem}_negative_anomalies.parquet"),
-        single_row_group=True,
-    )
-    logger.info(f"Saved ZSTD timeseries parquet + missingness/sentinel/anomaly logs: {target_path}")
+    logger.info(f"Saved ZSTD timeseries parquet + anomaly log: {target_path}")
 
     return df
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        description="Clean EAVS timeseries v2.0 workbook into ZSTD Parquet + sidecar logs."
-    )
-    parser.add_argument(
-        "--raw-path",
-        type=Path,
-        default=None,
-        help="Optional local raw EAVS timeseries .xlsx/.csv file path.",
-    )
-    parser.add_argument(
-        "--raw-dir",
-        type=Path,
-        default=None,
-        help=(
-            "Root raw data directory containing timeseries/2.0/ "
-            f"(default: {RAW_DATA_DIR}; mutually exclusive with --raw-path)."
-        ),
-    )
-    parser.add_argument(
-        "--out-path",
-        type=Path,
-        default=None,
-        help=(f"Output cleaned Parquet path (default: {CLEANED_DATA_DIR / 'timeseries.parquet'})."),
-    )
-    args = parser.parse_args(argv)
-    if args.raw_path is not None and args.raw_dir is not None:
-        parser.error("--raw-path and --raw-dir are mutually exclusive.")
+def main():
     logger.info("Starting timeseries cleaning")
-    if args.raw_dir is not None:
-        df = clean_timeseries(raw_path=args.raw_path, out_path=args.out_path, raw_dir=args.raw_dir)
-    else:
-        df = clean_timeseries(raw_path=args.raw_path, out_path=args.out_path)
+    df = clean_timeseries()
     logger.info(f"Timeseries cleaned: {len(df)} rows, {len(df.columns)} cols")
 
 

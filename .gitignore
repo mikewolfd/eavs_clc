@@ -1,8 +1,4 @@
-# Ignore all files inside data/ subdirectories while tracking .gitkeep placeholders
-data/*
-!data/*/
-data/*/*
-!data/*/.gitkeep
+data/
 
 ## Python.gitignore
 # https://github.com/github/gitignore/blob/5445a270254a0b4443b20ed0033c4094959f937e/Python.gitignore
@@ -23,8 +19,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-/lib/
-/lib64/
+lib/
+lib64/
 parts/
 sdist/
 var/
@@ -174,6 +170,6 @@ cython_debug/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
-
-# Website (Node)
-node_modules/
+eavs/build_dashboard.py
+eavs/build_dashboard_p2.py
+.DS_Store

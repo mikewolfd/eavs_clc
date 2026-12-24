@@ -8,225 +8,144 @@
     <img src="https://img.shields.io/badge/CCDS-Project%20template-328F97?logo=cookiecutter" />
 </a>
 
-This repository downloads, cleans, validates, and enriches U.S. [Election Administration and Voting Survey (EAVS)](https://www.eac.gov/research-and-data/studies-and-reports) datasets to support research and analysis by the [Campaign Legal Center](https://campaignlegal.org/)'s Voting Rights team.
+This repository contains code to download and process U.S. [Election Administration and Voting Survey (EAVS)](https://www.eac.gov/research-and-data/studies-and-reports) datasets to support research and analysis by the [Campaign Legal Center](https://campaignlegal.org/)'s Voting Rights team.
 
 Developed and maintained by volunteers from [Civic Tech DC](https://www.civictechdc.org/).
 
-## Set Up Development Environment
+## Set up development environment
 
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-This project uses [uv](https://docs.astral.sh/uv/) for Python 3.12 dependency management. To create and sync your local environment (including linting, notebooks, and tests):
+This project uses [uv](https://docs.astral.sh/uv/) as an environment manager.
+
+To create and sync your Python environment locally, run:
 
 ```bash
-uv sync --group dev --group tests
+uv sync
 ```
 
 > [!TIP]
-> This project uses [Just](https://github.com/casey/just) as a task runner. Run `just` to list all recipes in [`justfile`](./justfile) (including `just lint`, `just format`, `just test`, `just manifest`, `just pipeline`, and `just pipeline-all`).
+> This project has [Just](https://github.com/casey/just) as a task runner. The [`justfile`](./justfile) contains several helpful recipes for common commands. You can run
+>
+> ```bash
+> just
+> ```
+>
+> to print out a list of recipes and some short documentation.
 
 ## Project Organization
 
 ```
-├── LICENSE              <- MIT license
-├── README.md            <- Developer and pipeline overview
-├── justfile             <- Task recipes for downloading, building, linting, and testing
-├── pyproject.toml       <- Hatchling packaging (all 6 packages + `eavs-pipeline` CLI), Ruff, and pytest config
-├── run_pipeline.py      <- Backwards-compatible root wrapper delegating to `eavs.pipeline`
-├── data/                <- Default data root (repo `data/`, wheel `cwd/data`, or `$EAVS_DATA_DIR`)
-│   ├── raw/             <- Original source archives & live-capture raw caches/receipts
-│   ├── external/        <- External reference Parquets (CVAP, `usda_ers/processed/`, `verified_voting/`, VRA §203, OpenFEMA, MEDSL raw/processed)
-│   ├── cleaned/         <- Cleaned EAVS timeseries, sidecars, geo bridge, & Policy Survey
-│   ├── processed/       <- State rates (internal), module audit/scorecards, & `build_manifest.json`
-│   └── enriched/        <- Opt-in connector joins, & dimensions
-├── eavs/                <- Core pipeline (`pipeline.py`, `__main__.py`, `config.py`, `io.py`, `provenance.py`, `fips.py`, `sentinels.py`, `state_topic_metrics.py`, stages, & `assets/`)
-├── companions/          <- Companion ingestors, ODCS/ODPS emitter (`odcs.py`), & public DDK descriptor (`ddk_descriptor.py`)
-├── usda_ers/            <- Opt-in USDA ERS county metadata connector (RUCC, UIC, ERSCT) & `assets/`
-├── medsl/               <- Opt-in MIT MEDSL County Presidential Returns connector & `assets/`
-├── verified_voting/     <- Opt-in Verified Voting Verifier equipment & paperless DRE audit & `assets/`
-├── census_context/      <- Opt-in substate ACS 5-yr CVAP, VRA §203, & OpenFEMA v2 connectors (`pipeline.py`, stages, & `assets/`)
-├── tests/               <- Offline pytest regression suite (`just test`)
-├── notebooks/           <- Exploratory Jupyter notebooks (gitignored except `.gitkeep`)
-└── notes/               <- Technical findings and implementation notes
+├── LICENSE            <- License for this project
+├── Makefile           <- Makefile with convenience commands like `make data` or `make train`
+├── README.md          <- The top-level README for developers using this project.
+├── data/
+│   ├── interim/       <- Intermediate data that has been transformed.
+│   ├── processed/     <- The final, canonical datasets ready for analysis.
+│   └── raw/           <- The original, immutable data dump.
+│
+├── notebooks/         <- Jupyter notebooks. Naming convention is a number (for ordering),
+│                         the creator's initials, and a short `-` delimited description, e.g.
+│                         `1.0-jqp-initial-data-exploration`.
+│
+├── pyproject.toml     <- Project configuration file with package metadata for
+│                         eavs and configuration for developer tools
+│
+└── eavs/              <- Source code for use in this project.
+    │
+    ├── assets/        <- Development assets
+    │
+    ├── __init__.py    <- Makes eavs a Python module
+    │
+    ├── config.py      <- Store useful variables and configuration
+    │
+    └── ...            <- ...
 ```
 
-### Data Directory & Wheel Installs
+## EAVS dataset
 
-`eavs.config.resolve_data_dir()` and `eavs.config.DataLayout.from_root(data_dir)` (paired with each connector's `paths_for(data_dir)` helper) resolve and route every input, output, and manifest path explicitly in both source checkouts and non-editable wheel installs (where the packaged `eavs-pipeline` console script and `python -m eavs` run directly from `site-packages/`):
+The **Election Administration and Voting Survey** data is collected every two years after the national elections. It is a large spreadsheet with ~400 columns and ~6000 rows.
+Each column is named with a letter, number, and letter, starting with `A1a`, `A1b` ... `C9a`, etc. In order to decode what the columns mean,
+the Data Codebook maps each column label to a description of the column data. To analyze and manipulate the dataset, we currently use pandas with calamine for fast excel I/O.
 
-1. If `EAVS_DATA_DIR` is set, all six packages read and write under that directory.
-2. Otherwise, inside a repository checkout (`pyproject.toml` present), outputs live under `<repo>/data/`.
-3. Otherwise (installed wheel outside a checkout), outputs live under `<cwd>/data/` — never inside `site-packages/`.
+### Working with the data
 
-## EAVS Time Series Dataset (v2.0)
-
-The **Election Administration and Voting Survey (EAVS) Time Series v2.0** workbook spans biennial federal election cycles (2004–2024). After cleaning, `data/cleaned/timeseries.parquet` preserves the EAC stem columns from `eavs/assets/column_mappings/timeseries.yaml` plus deterministic intra-build `eavs_row_id` and derived 5-digit `county_fips` (see `data/processed/build_manifest.json` for exact row and column counts), read via `pandas` + `calamine` and persisted as Arrow-backed single-row-group ZSTD Parquet.
-
-### Core Pipeline (`eavs/`)
-
-Run the full core pipeline in one command from a fresh clone or installed wheel via `just pipeline`, `eavs-pipeline`, or `python -m eavs` (`run_pipeline.py` remains a thin backwards-compatible wrapper). Passing `--skip-downloads` applies one unified fail-closed offline verification contract across every stage — verifying every cached raw file's SHA-256 digest (including every pinned 1-year ACS file in `eavs/assets/cvap_manifest.json` and the cached Policy Survey workbook) with zero HTTP requests and rebuilding all derived Parquets:
+#### Data download
+To download the data from the [EAC Website](https://www.eac.gov/research-and-data/studies-and-reports), run:
 
 ```bash
-just pipeline                # or: uv run eavs-pipeline  |  uv run python -m eavs
-just pipeline --skip-downloads
-just pipeline --data-dir /path/to/data --skip-downloads
+uv run -m eavs.download
 ```
 
-Or run individual core stages in execution order:
+This downloads the raw data into `data/raw/{year}/{version}/`. It also verifies the data file contents against a SHA256 checksum.
+
+#### Timeseries pipeline (2004-2024)
+
+After downloading (the manifest includes the EAC Time Series file, `timeseries` version `2.0`), run:
 
 ```bash
-just download                # eavs.download         -> data/raw/timeseries/2.0/ (SHA-256 verified)
-just clean-timeseries        # eavs.clean_timeseries -> data/cleaned/timeseries.parquet + sidecar ledgers
-just cvap                    # eavs.cvap             -> data/external/state_cvap_1yr.parquet (2019–2025 ACS 1-yr B29001)
-just geo-bridge              # eavs.geo_bridge       -> data/cleaned/eavs_geo_bridge.parquet
-just policy-survey           # eavs.policy_survey    -> data/cleaned/policy_survey.parquet (+ audited ERIC timeline)
-just aggregate               # eavs.aggregate        -> data/processed/state_rates.parquet (internal intermediate)
-just modules                 # eavs.modules          -> data/processed/modules/{uocava_anomalies,transparency_scorecard_*}.parquet
-just manifest                # eavs.provenance       -> data/processed/build_manifest.json (--core-only optional)
+uv run -m eavs.clean_timeseries   # writes data/cleaned/timeseries.parquet
+uv run -m eavs.aggregate          # writes data/processed/state_rates.parquet
 ```
 
-`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` in a single fused pass while emitting a lossless wide `int8[pyarrow]` sentinel matrix (`timeseries_sentinels.parquet`, covering sentinel-bearing columns) plus missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate`, `state_topic_metrics`, and `modules` share centralized pairwise-matched rate logic, unbypassable `-88`/`-99` verified-zero exclusion and strict-binomial (`Numerator <= Denominator`) guards, dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage), and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs). `state_rates.parquet` also publishes non-breaking large-jurisdiction omission telemetry (`max_missing_jurisdiction_voter_share`, `has_large_missing_jurisdiction_flag`, and `large_missing_jurisdiction_metrics` naming the exact affected metrics whenever any single missing/unmatched jurisdiction accounts for `>= 5%` of state voters — e.g., NY 2020/2024 Nassau County at ~8.0–8.5% — without altering the `80%`/`95%` suppression thresholds). State-year UOCAVA, SDR, mail-curing, confirmation-notice, drop-box, and equipment/poll-worker topic ratios are computed in memory via `eavs.state_topic_metrics` and integrated directly into Marts 1–5.
+`clean_timeseries` keeps the EAC's column names and stops with one error listing any expected columns missing from the raw file. `aggregate` builds state-year rates for 2020, 2022 and 2024 and needs the CVAP file described below.
 
-### Opt-In Connectors
+#### CVAP input (external)
 
-Run the core pipeline **plus** every opt-in connector in one command (writing scoped `data/processed/build_manifest.json` once at the very end across all discovered core and connector artifacts; `--skip-downloads` verifies every connector's cached raw archives / capture receipts fail-closed offline):
+`aggregate` reads the Census Bureau's [CVAP special tabulation](https://www.census.gov/programs-surveys/decennial-census/about/voting-rights/cvap/2020-2024-CVAP.html) from the 2020-2024 ACS 5-year estimates (only the `Total` row of the State file is used). This file is not fetched by `eavs.download`. Download the [CSV zip](https://www2.census.gov/programs-surveys/decennial/rdo/datasets/2024/2024-cvap/CVAP_2020-2024_ACS_csv_files.zip) (57.5 MB) and unzip it into `data/external/CVAP_2020-2024_ACS_csv_files/`. The `State.csv` in the zip has SHA-256 `1fd9a6fb9a3c87a5fcf4568e26376261d50c2345b25711d9bb2d74f10021e35b` (downloaded 2026-12-23).
+
+One CVAP estimate, centred on 2022, is used for all three elections, so `registration_rate` is approximate. It is above 1.0 in 30 state-years, and `aggregate` lists them in a warning. Do not publish registration rates for any year without saying so.
+
+#### Data cleaning
+
+Run:
 
 ```bash
-just pipeline-all            # or: uv run eavs-pipeline --with-connectors
-just pipeline-all --skip-downloads
+uv run -m eavs.clean
 ```
 
-Or run any connector independently after building the core timeseries and geo bridge:
+This cleans the single-year files, with human-readable column names, into `data/cleaned/`. It does not make `timeseries.parquet`, the best file to work with, which comes from the timeseries pipeline above.
 
-- **USDA ERS County Metadata (`just ers`, or `just ers --skip-downloads`):** Downloads verified RUCC 2023, UIC 2024, and ERSCT 2025 workbooks (`usda_ers.download`, forwarding recipe `*args` such as `--skip-downloads` to the downloader) and writes dual-vintage CT-coalesced county tables to `data/external/usda_ers/processed/{RUCC/2023,UIC/2024,ERSCT/2025}.parquet` (`usda_ers.clean`). `ERSCT/2025.parquet` tags every row with `geo_vintage` (`'2020_legacy'` for legacy CT `09001–09015` vs. `'2022_modern'` for CT `09110–09190` and all other modern counties) — filter by `geo_vintage` before summing Connecticut rows.
-- **MIT MEDSL Presidential Returns (`just medsl`, or `just medsl --skip-downloads`):** Downloads verified 2000–2024 county returns (`medsl.download`, forwarding recipe `*args` such as `--skip-downloads` to the downloader) and computes county residual votes (`2020` and `2024` EAVS-aligned presidential cycles), margin materiality, and outlier-masked `residual_vote_rate_clean` alongside raw `residual_vote_rate` (`medsl.clean` -> `data/enriched/eavs_medsl_presidential.parquet`).
-- **Verified Voting Verifier (`just verified-voting`, default `2024` snapshot, or `just verified-voting 2024 --skip-downloads` / `--refresh`):** Captures and structurally validates the `2024` Verifier snapshot (`verified_voting.download`, forwarding recipe `*args` to the downloader with fail-closed offline receipt & SHA-256 verification under `--skip-downloads`), writes cleaned equipment inventories to `data/external/verified_voting/verified_voting_<year>.parquet` (`verified_voting.clean`), and writes year-scoped standalone vs. hybrid paperless DRE cross-audits (`verified_voting.audit` -> `data/enriched/verified_voting_dre_audit_2024_jurisdiction.parquet` and `data/enriched/verified_voting_dre_audit_2024_state.parquet`).
-- **Substate Census & Disaster Context (`just census-context`, or `just census-context --skip-downloads`):** Orchestrated via `census_context/pipeline.py` (`python -m census_context` or `python -m census_context.pipeline`), running zero-key 5-year ACS County CVAP (`B29001` -> `data/external/county_cvap_5yr.parquet`), VRA Section 203 language coverage (`data/external/vra_sec203.parquet`), and OpenFEMA v2 `2024` 95-day pre-election disaster declarations (`data/external/openfema_disasters.parquet`, filtered on `incident_begin_date` so pre-election 2024 storms with post-election `declaration_date` lags up to Mar 2025 are captured).
+## USDA county metadata
 
-## Data-Quality Guardrails
+Some counties (roughly 3000/6000) from the EAVS dataset may benefit from further analysis when combined with county-level metadata from the **Economic Research Service** (ERS) of the **U.S. Department of Argriculture** (USDA) [datasets](https://www.ers.usda.gov/data-products).
 
-- **Bitemporal Geography Bridge (`data/cleaned/eavs_geo_bridge.parquet`):** Maps 2004–2024 jurisdictions to stable `canonical_geo_id` keys and dual `county_fips_2020`/`county_fips_2022` vintages (resolving Connecticut's 2022 Planning Regions, Wisconsin single-county MCDs, IL/MO municipal boards, Maine synthetic `23099*` townships, and historical renames).
-- **Analytical tables:** The nine tables that combine the survey with other sources (turnout, mail ballots, list maintenance, polling places, equipment, spending, equity, congressional districts, and towns) are built and published by `civictechdc/dad_data`, as SQL with a data contract for each table.
-- **Tier-A Offline vs. Tier-B/C Companion Scopes:** Offline Tier-A builds (`just pipeline-all --skip-downloads`) build the L2 dimensions (`dim_state`, `dim_county_2020`, `dim_county_2022`, `bridge_county_2020_2022`, `dim_vcu_jurisdiction` for town/municipality/board VCUs, and statutory 441-district `dim_cd_118`, `dim_cd_119`, and `dim_cd_120`). Optional higher-tier lineage refs are tracked in `omitted_optional_local_refs` rather than failing `--strict-lineage`, while missing required or unregistered targets still fail closed.
-- **Upstream EAC Errata Registry (`eavs/assets/upstream_errata.csv`):** Codifies verified upstream EAC reporting anomalies (such as VT S-town FIPS shifts, AL 2024 UOCAVA mail duplication, KS 2020 Johnson County, CA 2022 San Bernardino, UT 2022 `regist_tot` inversion, and CT 2024 turnout anomalies) and validates the registry via `eavs/provenance.py` on every manifest build. `places` lists the affected offices and `marks` says what tables made from the survey do about the error.
-- **Corrections (`eavs/assets/corrections.csv`):** One line for each place whose survey numbers must be left out or replaced, with its known-error line, the survey columns (`regist_*` means every column that starts with `regist_`) and what to do: `blank` leaves the numbers out, and `set` puts the state's own number, in `correct_value`, in place of the survey's. The website and the table build in dad_data read it. After a change, update the `eavs` version in dad_data's `pyproject.toml` and copy the file to its `site/src/data/`. The table build here doesn't apply it.
-- **Scoped Atomic Provenance Manifest (`data/processed/build_manifest.json`):** Owned exclusively by `eavs/provenance.py` (`just manifest`, or written once at the end of `eavs.pipeline`), recording SHA-256 checksums, `executed_steps`, `with_connectors`, `git_sha`, `git_dirty`, Parquet row/column counts, `companion_tier_summary`, wheel-portable relative paths (`data/...`), methodology notes, and validated upstream errata metadata. Core-only builds (`just pipeline` / `just manifest --core-only`) enforce a fail-closed core manifest allowlist (`cleaned/**`, `processed/**`, `raw/{timeseries,census_cvap,policy_survey}/**`, and `external/state_cvap_1yr.parquet`) so connector or untracked artifacts under `data/enriched/`, `data/external/`, or `data/raw/` are never stamped into a core build manifest.
-- **Fail-Closed Source Verification:**
-  - *Static SHA-256 pinned archives:* EAVS Time Series v2.0, EAC Policy Survey v2.0, 1-year and 5-year ACS `B29001` CVAP, USDA ERS (RUCC/UIC/ERSCT), MIT MEDSL County Presidential Returns, and VRA §203 determinations all verify pinned SHA-256 digests fail-closed against packaged manifests.
-  - *Live-curated captures:* OpenFEMA v2 (`2024` 95-day pre-election window) and Verified Voting Verifier (`2024` snapshot) query continuously updated upstream databases; both enforce fail-closed structural/schema validation and persist atomic local caches alongside SHA-256 capture receipts instead of brittle static Git hashes. In offline mode (`--skip-downloads`), Verified Voting verifies both the cached ZIP structure and its `.sha256.json` capture receipt fail-closed.
-- **Congressional District Dimensions:** `dim_cd_118`, `dim_cd_119`, and `dim_cd_120` always seed all 441 canonical statutory 2020-apportionment districts (`435` voting districts including `"00"` at-large codes for `AK, DE, ND, SD, VT, WY` plus `6` non-voting delegate districts `1198, 6098, 6698, 6998, 7298, 7898`) offline and enrich names/crosswalk rows when CD crosswalks are staged.
+### Data used
 
-## Website
+Specifically, the following instructions will download the following, and combine with the [`combined.parquet`](./data/cleaned/combined.parquet) file obtained from the previous section:
 
-The code of <https://vote.civictechdc.org> is in [dad_data](https://github.com/civictechdc/dad_data), in its `site/` folder.
+- [Rural-Urban Continuum Codes 2023](https://www.ers.usda.gov/data-products/rural-urban-continuum-codes) (RUCC). See also maps and details [here](https://www.ers.usda.gov/data-products/rural-urban-continuum-codes/documentation).
+  
+- [Urban Influence Codes 2024](https://www.ers.usda.gov/data-products/urban-influence-codes) (UIC). See also maps and details [here](https://www.ers.usda.gov/data-products/urban-influence-codes/documentation).
 
-## Publishing the Catalog
+### Working with the data
 
-The public Data & Democracy catalog (`https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json`) is a
-DDK release over Parquet files that are already public under `https://dad.spicygov.ai/data/`.
-The consolidated public release emits ODCS v3.2.0 contracts, ODPS v1.1.0 domain products (`products/*.odps.json`; see `companions/odcs.py`),
-and a DCAT 3 `DatasetSeries` (`urn:eavs-clc:series:precinct-crosswalk` spanning `2024` and `2026`). Passing
-`--public-only` (the default in `just ddk-descriptor`) projects the full consolidated workspace onto the curated public
-surface (L4 `answers` Marts, L3 `linked` dimensions/panels/scorecards, and L1 `source` tables; see
-`companions/ddk_descriptor.py` for the active allowlist and Tier-A offline projection),
-excluding internal QA/staging/sentinel tables, transitively contracting multi-hop `hidden+` lineage edges,
-propagating hidden upstream citations into `urn:ddk:publisher:discovery`, and guarding all pinned SpicyGov
-federation anchors.
+#### Data download
+
+
+
+Run
 
 ```bash
-just odcs --strict-lineage                        # Contracts, ODPS products, links and lineage
-just odcs-verify --strict-lineage                 # Check Arrow parity, PKs, and lineage against Parquet files
-just ddk-descriptor --out /tmp/eavs-catalog.json  # Project public surface, verify R2 files, emit discovery metadata
-# For local Tier-A offline builds without Tier-B/C federation anchors:
-uv run python -m companions.ddk_descriptor --public-only --no-require-federation-anchors --out /tmp/eavs-tier-a.json
+uv run -m usda_ers.download
 ```
 
-### Querying 2024 Confirmation-Notice Reasons (`confrsn_*`) Directly
+This downloads the raw data into `data/external/usda_ers/raw/{measure}/{year}/{version}/`. It also verifies the data file contents against a SHA256 checksum.
 
-The legacy long `confirmation_notice_reasons_state` module table was retired; `mart_3_list_maintenance_policy`
-carries the top 2024 reason (`state_confnotc_top_reason_key`, `state_confnotc_top_reason_share`), and the full
-12-reason breakdown is queryable directly over `timeseries.parquet` with DuckDB:
+#### Data cleaning`
 
-```sql
-WITH base AS (
-  SELECT
-    State_Abbr,
-    confnotc_tot,
-    confrsn_undeliv AS undeliv,
-    confrsn_moved AS moved,
-    confrsn_novote AS novote,
-    confrsn_convic AS convic,
-    confrsn_voterreq AS voterreq,
-    confrsn_incomp AS incomp,
-    confrsn_death AS death,
-    confrsn_license AS license,
-    confrsn_nocontct AS nocontct,
-    confrsn_routine AS routine,
-    confrsn_duplicate AS duplicate,
-    -- Strict-NULL propagation: NULL if any confrsn_oth{1,2,3} component is missing/sentinel.
-    confrsn_oth1 + confrsn_oth2 + confrsn_oth3 AS other
-  FROM 'data/cleaned/timeseries.parquet'
-  WHERE Year = 2024
-),
-unpivoted AS (
-  SELECT State_Abbr, confnotc_tot, reason_key, reason_val
-  FROM base
-  UNPIVOT INCLUDE NULLS (reason_val FOR reason_key IN (
-    undeliv, moved, novote, convic, voterreq, incomp,
-    death, license, nocontct, routine, duplicate, other
-  ))
-)
-SELECT
-  State_Abbr,
-  reason_key,
-  SUM(reason_val) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) AS matched_reason_count,
-  SUM(confnotc_tot) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) AS matched_confnotc_tot,
-  COUNT(*) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) AS matched_jurisdictions,
-  COUNT(*) AS total_jurisdictions,
-  CASE
-    WHEN SUM(confnotc_tot) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) > 0
-    THEN SUM(reason_val) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL)
-         / SUM(confnotc_tot) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL)
-  END AS pairwise_reason_share
-FROM unpivoted
-GROUP BY State_Abbr, reason_key
-ORDER BY State_Abbr, reason_key;
-```
-
-`ddk-descriptor` stops if a public file is not the one that the catalog describes. Contracts are
-inlined directly into the descriptor JSON (zero local host paths), and optional `--url-overrides`
-maps `parquet_rel_path` entries to immutable content-addressed R2 object keys/URLs for zero-overwrite
-releases. Rehearse from a DDK checkout and compare `/tmp/eavs-release/catalog.ddk.json` with the live
-catalog:
+Run:
 
 ```bash
-uv run ddk publish-external /tmp/eavs-catalog.json -o /tmp/eavs-release --dry-run \
-  --owned-prefix s3://BUCKET --public-base-url https://dad.spicygov.ai \
-  --release-prefix ddk-catalogs/eavs-clc/releases --pointer-key ddk-catalogs/eavs-clc/current.json \
-  --federation-url https://data.spicygov.ai/ddk-catalogs/federation/current.json \
-  --expected-prior-release-id RELEASE_ID
+uv run -m usda_ers.clean
 ```
 
-`RELEASE_ID` is the `release_id` in the live `current.json`, so a publish never replaces a release that
-you have not seen. The DDK command cannot sign uploads with S3 keys. To go live, pass the same
-arguments to `ddk.publication` (`build_external_generation_bundle`, then
-`publish_and_verify_remote_publication`) with the `Boto3BridgeStorageAdapter` from spicy-regs, set to
-this bucket and the prefix `ddk-catalogs/eavs-clc`. It only adds files, and refuses to upload Parquet.
+This processes cleaned data with human-readable column names into `data/external/usda_ers/processed/{measure}/{year}.[csv|parqet]`. 
 
-Tables split by state (`state=FL.parquet`) are published as one table made of those files. Whenever a release removes or renames tables or catalog relationship IRIs (such as grouping per-state files into a single partitioned table), coordinate a reviewed SpicyGov federation rebuild (`ddk federation` / `publish_federation`) alongside the cutover; automated `ddk federation refresh` rejects removed join IRIs fail-closed until the reviewed federation lock updates. `ddk-descriptor` inlines all ODCS contracts cleanly (zero host paths) and requires a DDK release supporting multi-product ODPS, DCAT 3 `DatasetSeries`, `layer`, `identities`, and `urn:ddk:publisher:discovery` rebinding (`ddk >= 0.3.3`). Before making any HTTP calls, `ddk-descriptor` preflights local manifest, contract, lineage, Parquet SHA-256, row-count, and partition-label parity; HTTP checks send explicit `User-Agent` and `Accept-Encoding: identity` headers with bounded retries and verify multipart R2 ETags (`hex-N`) via `If-Match` streamed raw SHA-256 readback.
+Then these processed ERS data would be combined with the above processed EAVS data [above](./data/cleaned/combined.parquet) by appending additional county-level metadata columns from the former to the latter, and the final output file is [`data/enriched/enr_eavs.parquet`](./data/enriched/enr_eavs.parquet).
 
-## Testing & Linting
-
-```bash
-just lint                    # Ruff check + format check (matches CI and `just lint-all`)
-just format                  # Auto-format and fix import sorting (matches `just format-all`)
-just test                    # Offline pytest regression suite (network tests excluded by default)
-uv run pytest -m real_data   # Empirical non-regression invariants against locally built EAVS Parquets
-```
-
-`tests/test_real_data_invariants.py` (marked `real_data`) verifies bidirectional manifest/disk parity, `state_rates` invariants, transparency scorecard parity, Policy Survey/ERIC invariants, active-sibling partition bounds, partial-denominator `-99` telemetry, geo-bridge/county-FIPS overrides, and optional connector checks (USDA ERS, MEDSL, Verified Voting, ACS 5-yr County CVAP, VRA §203, OpenFEMA) against built outputs under `resolve_data_dir()`; it runs automatically when `data/` (or `$EAVS_DATA_DIR`) is built and auto-skips cleanly in offline CI.
 
 ## Notebooks
-
-`notebooks/` is reserved for exploratory analysis and dashboard prototyping (all notebook files are gitignored except `notebooks/.gitkeep`). Any finalized data processing or analytic logic should live in the Python packages above and be covered by `tests/`.
+Our Jupyter Notebooks are for exploratory data analysis and dashboard prototyping. Any finalized features should be converted into Python scripts for reproducible builds. Running Jupyter Notebooks requires jupyterlab (a dev dependency), as well as the relevant data in the `data/raw` directory. Reading the Jupyter Notebook should give you a good idea of what EAVS data files are required.
+- `1.0-exploratory-data-analysis` is the starting point for any exploratory data analysis work with the EAVS data. It shows you how to read, manipulate, and output the dataset.

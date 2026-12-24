@@ -35,11 +35,23 @@ def test_a_chain_of_rows_moves_at_once_and_other_columns_stay():
     assert out.dtypes.equals(survey().dtypes)
 
 
+def test_a_place_whose_number_the_file_lost_becomes_empty():
+    # A column that slid down the list by one: town 1's number is lost, and its row's is used.
+    slid = survey()
+    slid.loc[:3, "regist_tot"] = [20, 30, 40, 0]
+    out = move_rows(
+        slid, moved(*[(p, s, "regist_tot") for p, s in [(A, ""), (B, A), (C, B), (D, C)]])
+    )
+    assert out["regist_tot"].isna().tolist()[:4] == [True, False, False, False]
+    assert out["regist_tot"].tolist()[1:4] == [20, 30, 40]
+
+
 @pytest.mark.parametrize(
     ("lines", "message"),
     [
         ([(A, B, "regist_*")], "twice or lose"),
         ([(A, B, "regist_*"), (B, B, "regist_*")], "twice or lose"),
+        ([(A, "", "regist_*"), (B, A, "regist_*")], "twice or lose"),
         ([(A, B, "regist_*"), (B, A, "regist_*"), (A, C, "regist_tot")], "lists"),
         ([(A, "2012|ME|9|NOWHERE|1", "regist_*")], "row that the survey lacks"),
         ([(A, B, "nothing_*"), (B, A, "nothing_*")], "columns that the survey lacks"),

@@ -1,0 +1,61 @@
+"""Put survey numbers that the federal file holds on the wrong place's row back on their own row.
+
+The federal 2004-2024 file was made by joining tables on their row order. In some states and years
+one table sorted the places another way ("WEST HAVEN" before or after "WESTBROOK", "ST. ALBANS" as
+"ST." or "SAINT"), so a run of places holds each other's numbers. The numbers are right and their
+rows are wrong. `assets/moved_rows.csv` lists each place, the row that holds its numbers, and the
+columns that slipped.
+"""
+
+from __future__ import annotations
+
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+MOVED_ROWS_PATH: Path = Path(__file__).parent / "assets" / "moved_rows.csv"
+
+
+def load_moved_rows(path: Path | None = None) -> pd.DataFrame:
+    """Read the list. A place that the file has no numbers for is on the row of one without any."""
+    return pd.read_csv(path or MOVED_ROWS_PATH, dtype=str, keep_default_na=False)
+
+
+def move_rows(df: pd.DataFrame, moved: pd.DataFrame) -> pd.DataFrame:
+    """Give every listed place its own numbers, all at once, so that a chain of rows can swap.
+
+    Lines whose rows are all missing from `df` are left out, so a part of the survey can be cleaned
+    alone. Any other line that names an unknown row or column stops the build, and so does one that
+    would use a number twice or lose one.
+    """
+    position = pd.Series(np.arange(len(df)), index=df["eavs_row_id"])
+    place_known = moved["eavs_row_id"].isin(position.index)
+    source_known = moved["numbers_are_on"].isin(position.index)
+    if (place_known != source_known).any():
+        line = moved[place_known != source_known].iloc[0]
+        raise ValueError(f"moved_rows names a row that the survey lacks: {line.to_dict()}")
+    moved = moved[place_known]
+
+    row_of: dict[str, dict[int, int]] = {}
+    for line in moved.itertuples():
+        place, source = position[line.eavs_row_id], position[line.numbers_are_on]
+        for pattern in line.columns.split(";"):
+            columns = [c for c in df.columns if fnmatchcase(c, pattern)]
+            if not columns:
+                raise ValueError(f"moved_rows names columns that the survey lacks: {pattern}")
+            for column in columns:
+                if place in row_of.setdefault(column, {}):
+                    raise ValueError(f"moved_rows lists {line.eavs_row_id} twice for {column}")
+                row_of[column][place] = source
+
+    out = df.copy()
+    for column, rows in row_of.items():
+        if sorted(rows) != sorted(rows.values()):
+            odd = df["eavs_row_id"].iloc[min(set(rows) ^ set(rows.values()))]
+            raise ValueError(f"moved_rows would use {column} of a row twice or lose it, see {odd}")
+        order = np.arange(len(df))
+        order[list(rows)] = list(rows.values())
+        out[column] = df[column].array.take(order)
+    return out

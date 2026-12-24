@@ -18,6 +18,7 @@ from eavs.fips import (
     normalize_state_full,
 )
 from eavs.io import to_arrow_string, write_parquet_atomic
+from eavs.moved_rows import load_moved_rows, move_rows
 from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
@@ -166,6 +167,7 @@ def clean_timeseries(
     # timeseries.parquet and sidecar ledgers share an exact 1:1 row key.
     if {"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"}.issubset(df.columns):
         df.insert(0, "eavs_row_id", assign_eavs_row_id(df))
+        df = move_rows(df, load_moved_rows())
 
     tracked_numeric = [
         c["raw_name"]

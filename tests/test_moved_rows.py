@@ -1,0 +1,54 @@
+"""Numbers that the federal file holds on the wrong place's row go back to their own row."""
+
+import pandas as pd
+import pytest
+
+from eavs.moved_rows import load_moved_rows, move_rows
+
+A, B, C, D = (f"2012|ME|230000000{n}|TOWN {n}|1" for n in range(1, 5))
+OTHER_YEAR = "2014|ME|2300000001|TOWN 1|1"
+
+
+def survey() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "eavs_row_id": [A, B, C, D, OTHER_YEAR],
+            "Year": [2012, 2012, 2012, 2012, 2014],
+            "regist_tot": [10, 20, 30, pd.NA, 50],
+            "regist_com": ["a", "b", "c", pd.NA, "e"],
+            "reg_tot": [1, 2, 3, 4, 5],
+        }
+    ).convert_dtypes(dtype_backend="pyarrow")
+
+
+def moved(*lines: tuple[str, str, str]) -> pd.DataFrame:
+    return pd.DataFrame(lines, columns=["eavs_row_id", "numbers_are_on", "columns"])
+
+
+def test_a_chain_of_rows_moves_at_once_and_other_columns_stay():
+    chain = moved((A, B, "regist_*"), (B, C, "regist_*"), (C, A, "regist_*"))
+    out = move_rows(survey(), chain)
+    assert out["regist_tot"].tolist()[:3] == [20, 30, 10]
+    assert out["regist_com"].tolist()[:3] == ["b", "c", "a"]
+    assert out["regist_tot"].iloc[4] == 50
+    assert out["reg_tot"].tolist() == [1, 2, 3, 4, 5]
+    assert out.dtypes.equals(survey().dtypes)
+
+
+@pytest.mark.parametrize(
+    ("lines", "message"),
+    [
+        ([(A, B, "regist_*")], "twice or lose"),
+        ([(A, B, "regist_*"), (B, B, "regist_*")], "twice or lose"),
+        ([(A, B, "regist_*"), (B, A, "regist_*"), (A, C, "regist_tot")], "lists"),
+        ([(A, "2012|ME|9|NOWHERE|1", "regist_*")], "row that the survey lacks"),
+        ([(A, B, "nothing_*"), (B, A, "nothing_*")], "columns that the survey lacks"),
+    ],
+)
+def test_a_wrong_line_stops_the_build(lines, message):
+    with pytest.raises(ValueError, match=message):
+        move_rows(survey(), moved(*lines))
+
+
+def test_lines_about_places_that_the_file_lacks_are_left_out():
+    assert move_rows(survey(), load_moved_rows()).equals(survey())

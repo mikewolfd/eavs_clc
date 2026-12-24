@@ -4,10 +4,10 @@
 export const CATALOG_LAYERS = ['source', 'linked', 'answers'] as const;
 export type CatalogLayer = (typeof CATALOG_LAYERS)[number] | 'unlabeled';
 
-/** Reads the catalog's own `layer:...` tag. Never guesses from the table's name. */
-export function layerFromTags(tags: unknown): CatalogLayer {
-  const tag = Array.isArray(tags) ? tags.find((t) => String(t).startsWith('layer:')) : undefined;
-  const layer = String(tag ?? '').slice('layer:'.length);
+/** Reads the catalog's own `layer`, or the `layer:...` tag that older releases have. Never guesses from the table's name. */
+export function datasetLayer(dataset: { layer?: unknown; tags?: unknown } | undefined): CatalogLayer {
+  const tags = Array.isArray(dataset?.tags) ? dataset.tags.map(String) : [];
+  const layer = dataset?.layer ?? tags.find((t) => t.startsWith('layer:'))?.slice('layer:'.length);
   return CATALOG_LAYERS.find((l) => l === layer) ?? 'unlabeled';
 }
 

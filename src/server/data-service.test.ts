@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findStates } from '../places.js';
-import { layerFromTags } from './catalog.js';
+import { datasetLayer } from './catalog.js';
 import {
   exportExploreCsv,
   exportFindingCsv,
@@ -344,9 +344,10 @@ test('Measure pickers list only years the data covers', async () => {
 });
 
 test('Data list takes layers, descriptions and columns from the catalog, never from table names', async () => {
-  assert.equal(layerFromTags(['mail', 'layer:answers']), 'answers');
-  assert.equal(layerFromTags(['mail']), 'unlabeled');
-  assert.equal(layerFromTags(undefined), 'unlabeled');
+  assert.equal(datasetLayer({ layer: 'linked' }), 'linked');
+  assert.equal(datasetLayer({ tags: ['mail', 'layer:answers'] }), 'answers');
+  assert.equal(datasetLayer({ tags: ['mail'] }), 'unlabeled');
+  assert.equal(datasetLayer(undefined), 'unlabeled');
 
   const method = await getMethodPayload();
   assert.deepEqual(method.layerCounts.map((l) => l.layer), ['source', 'linked', 'answers']);

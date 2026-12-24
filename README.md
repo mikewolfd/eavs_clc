@@ -110,7 +110,7 @@ Or run any connector independently after building the core timeseries and geo br
 - **Analytical tables:** The nine tables that combine the survey with other sources (turnout, mail ballots, list maintenance, polling places, equipment, spending, equity, congressional districts, and towns) are built and published by `civictechdc/dad_data`, as SQL with a data contract for each table.
 - **Tier-A Offline vs. Tier-B/C Companion Scopes:** Offline Tier-A builds (`just pipeline-all --skip-downloads`) build the L2 dimensions (`dim_state`, `dim_county_2020`, `dim_county_2022`, `bridge_county_2020_2022`, `dim_vcu_jurisdiction` for town/municipality/board VCUs, and statutory 441-district `dim_cd_118`, `dim_cd_119`, and `dim_cd_120`). Optional higher-tier lineage refs are tracked in `omitted_optional_local_refs` rather than failing `--strict-lineage`, while missing required or unregistered targets still fail closed.
 - **Upstream EAC Errata Registry (`eavs/assets/upstream_errata.csv`):** Codifies verified upstream EAC reporting anomalies (such as VT S-town FIPS shifts, AL 2024 UOCAVA mail duplication, KS 2020 Johnson County, CA 2022 San Bernardino, UT 2022 `regist_tot` inversion, and CT 2024 turnout anomalies) and validates the registry via `eavs/provenance.py` on every manifest build.
-- **Corrections (`eavs/assets/corrections.csv`):** One line for each place whose survey numbers must be left out, with its known-error line, the survey columns (`regist_*` means every column that starts with `regist_`) and what to do. The website reads it. The table build doesn't apply it yet. After a change, copy the file to `src/data/`.
+- **Corrections (`eavs/assets/corrections.csv`):** One line for each place whose survey numbers must be left out, with its known-error line, the survey columns (`regist_*` means every column that starts with `regist_`) and what to do. The website and the table build in dad_data read it. After a change, update the `eavs` version in dad_data's `pyproject.toml` and copy the file to its `site/src/data/`. The table build here doesn't apply it.
 - **Scoped Atomic Provenance Manifest (`data/processed/build_manifest.json`):** Owned exclusively by `eavs/provenance.py` (`just manifest`, or written once at the end of `eavs.pipeline`), recording SHA-256 checksums, `executed_steps`, `with_connectors`, `git_sha`, `git_dirty`, Parquet row/column counts, `companion_tier_summary`, wheel-portable relative paths (`data/...`), methodology notes, and validated upstream errata metadata. Core-only builds (`just pipeline` / `just manifest --core-only`) enforce a fail-closed core manifest allowlist (`cleaned/**`, `processed/**`, `raw/{timeseries,census_cvap,policy_survey}/**`, and `external/state_cvap_1yr.parquet`) so connector or untracked artifacts under `data/enriched/`, `data/external/`, or `data/raw/` are never stamped into a core build manifest.
 - **Fail-Closed Source Verification:**
   - *Static SHA-256 pinned archives:* EAVS Time Series v2.0, EAC Policy Survey v2.0, 1-year and 5-year ACS `B29001` CVAP, USDA ERS (RUCC/UIC/ERSCT), MIT MEDSL County Presidential Returns, and VRA §203 determinations all verify pinned SHA-256 digests fail-closed against packaged manifests.
@@ -119,14 +119,7 @@ Or run any connector independently after building the core timeseries and geo br
 
 ## Website
 
-The site at <https://vote.civictechdc.org> (`src/`, React with TypeScript) reads the published catalog. It can run in two ways, with the same code and the same numbers:
-
-- **With a server:** `bun install`, `npm run build`, `npm start`, then open <http://localhost:3000>.
-- **As plain files:** `npm run build:static` writes every page to `dist/site`, and `npm run serve:static` shows it on <http://localhost:4173>. Other years, Explore and downloads are worked out in the browser from saved tables.
-
-The live site is the second kind. [civictechdc/vote_dad](https://github.com/civictechdc/vote_dad) builds it from this repository every day, with the newest data and code. Browser tests are in `e2e/`.
-
-The ZIP code search uses `src/data/zip_places.csv`, built from HUD's ZIP crosswalks. To update it after `companions.crosswalks.hud_zip` has downloaded a new quarter, run `uv run python scripts/zip_lookup/build_zip_lookup.py <hud_zip folder> --tag 2026q3`. Then run `scripts/zip_lookup/match_districts.py`, which adds the congressional districts of the 120th Congress from Census files. When the lines change, update that script and `ZIP_LIST_CONGRESS` in `src/server/zip-codes.ts`.
+The code of <https://vote.civictechdc.org> is in [dad_data](https://github.com/civictechdc/dad_data), in its `site/` folder.
 
 ## Publishing the Catalog
 

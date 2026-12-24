@@ -1,8 +1,7 @@
 """Wave 2 Stream W2-D2: Dream #2 Harmonizer Runner & Blind ALFIN Calibration Oracle.
 
-Builds and verifies both L2/L3 Dream #2 Parquets:
-  - ``county_election_budgets_harmonized.parquet``
-  - ``election_vendor_checkbooks.parquet``
+Builds ``election_vendor_checkbooks.parquet`` and reads the published
+``county_election_budgets_harmonized.parquet``, which civictechdc/dad_data builds.
 
 Then runs an honest, leakage-free blind calibration oracle evaluating whether Census ALFIN
 Code 89 (General Government NEC) + total direct general expenditure + county covariates can
@@ -336,19 +335,15 @@ def evaluate_alfin_kill_gate(
 
 
 def build_cycle4_calibration_frame(
+    harmonized_df: pd.DataFrame,
     mohr_general_path: Path,
-    mohr_opcap_path: Path,
-    ca_sco_annual_path: Path,
     alfin_units_path: Path,
     eavs_timeseries_path: Path,
     eavs_geo_bridge_path: Path,
     *,
-    state_comptrollers_path: Path | None = None,
-    dim_county_2022_path: Path | None = None,
     pdb_county_path: Path | None = None,
     mode: Literal["operating", "total"] = "operating",
     min_cycle_years: int = 4,
-    harmonized_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Build leakage-free 4-year cycle-smoothed per-active-voter panel across 2012-2023."""
     ts_schema_names = set(pq.ParquetFile(eavs_timeseries_path).schema_arrow.names)
@@ -380,21 +375,6 @@ def build_cycle4_calibration_frame(
 
     mg_df = pd.read_parquet(mohr_general_path)
     alfin_raw = pd.read_parquet(alfin_units_path)
-    dim_df = pd.read_parquet(dim_county_2022_path) if dim_county_2022_path else None
-
-    if harmonized_df is None:
-        mo_df = pd.read_parquet(mohr_opcap_path)
-        ca_df = pd.read_parquet(ca_sco_annual_path)
-        sc_df = pd.read_parquet(state_comptrollers_path) if state_comptrollers_path else None
-        harmonized_df = budget_harmonizer.build_county_election_budgets_harmonized(
-            mohr_general_df=mg_df,
-            mohr_opcap_df=mo_df,
-            ca_sco_df=ca_df,
-            state_comptrollers_df=sc_df,
-            alfin_units_df=alfin_raw,
-            eavs_county_df=eavs_county_df,
-            dim_county_2022_df=dim_df,
-        )
 
     # Filter strictly to clean, unquarantined election_only actual expenditures with complete
     # 4-year cycles in the 2012-2023 ALFIN overlap window (excludes NYC 36061 5-borough rows,
@@ -566,34 +546,23 @@ def run_w2_d2_pipeline(
     *,
     output_dir: Path,
     mohr_general_path: Path,
-    mohr_opcap_path: Path,
-    ca_sco_path: Path,
-    state_comptrollers_path: Path,
+    budgets_path: Path,
     alfin_units_path: Path,
     vendor_checkbooks_path: Path,
     eavs_timeseries_path: Path,
     eavs_geo_bridge_path: Path,
     dim_county_2022_path: Path,
-    mi_wa_va_rollup_path: Path | None = None,
-    mi_wa_va_actuals_path: Path | None = None,
     vendor_checkbooks_v2_path: Path | None = None,
     pdb_county_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build verified Dream #2 L2/L3 Parquets and emit ``w2_d2_calibration_oracle.json``."""
+    """Build the vendor checkbooks, read the published budgets and emit ``w2_d2_calibration_oracle.json``."""
     out_root = Path(output_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     free_gib_start = assert_disk_headroom(out_root)
 
-    # 1. Build and verify both L2/L3 Parquet tables.
-    build_res = budget_harmonizer.build_budget_harmonizer_outputs(
+    # 1. Build the vendor checkbooks and read the budgets that dad_data publishes.
+    build_res = budget_harmonizer.build_vendor_checkbook_outputs(
         output_dir=out_root,
-        mohr_general_path=mohr_general_path,
-        mohr_opcap_path=mohr_opcap_path,
-        ca_sco_path=ca_sco_path,
-        state_comptrollers_path=state_comptrollers_path,
-        mi_wa_va_rollup_path=mi_wa_va_rollup_path,
-        mi_wa_va_actuals_path=mi_wa_va_actuals_path,
-        alfin_units_path=alfin_units_path,
         vendor_checkbooks_path=vendor_checkbooks_path,
         vendor_checkbooks_v2_path=vendor_checkbooks_v2_path,
         eavs_timeseries_path=eavs_timeseries_path,
@@ -601,10 +570,9 @@ def run_w2_d2_pipeline(
         dim_county_2022_path=dim_county_2022_path,
     )
 
-    budgets_df = pd.read_parquet(build_res.budgets_parquet_path)
+    budgets_df = pd.read_parquet(budgets_path)
     vendors_df = pd.read_parquet(build_res.vendors_parquet_path)
 
-    budgets_receipt = verify_parquet_receipt(build_res.budgets_parquet_path)
     vendors_receipt = verify_parquet_receipt(build_res.vendors_parquet_path)
     assert_entity_grain_pii_clean(
         budgets_df, entity_grain="voter_aggregate", context="county_election_budgets_harmonized"
@@ -612,35 +580,25 @@ def run_w2_d2_pipeline(
     assert_entity_grain_pii_clean(
         vendors_df, entity_grain="voter_aggregate", context="election_vendor_checkbooks"
     )
-    budgets_contract = json.loads(build_res.budgets_odcs_path.read_text(encoding="utf-8"))
     vendors_contract = json.loads(build_res.vendors_odcs_path.read_text(encoding="utf-8"))
-    assert_odcs_arrow_parity(build_res.budgets_parquet_path, budgets_contract)
     assert_odcs_arrow_parity(build_res.vendors_parquet_path, vendors_contract)
-    assert_concept_type_consistency([budgets_contract, vendors_contract])
+    assert_concept_type_consistency([vendors_contract])
 
     # 2. Build leakage-free 4-year cycle calibration panels and run honest blind CV oracle.
     primary_op_df = build_cycle4_calibration_frame(
         mohr_general_path=mohr_general_path,
-        mohr_opcap_path=mohr_opcap_path,
-        ca_sco_annual_path=ca_sco_path,
         alfin_units_path=alfin_units_path,
         eavs_timeseries_path=eavs_timeseries_path,
         eavs_geo_bridge_path=eavs_geo_bridge_path,
-        state_comptrollers_path=state_comptrollers_path,
-        dim_county_2022_path=dim_county_2022_path,
         pdb_county_path=pdb_county_path,
         mode="operating",
         harmonized_df=budgets_df,
     )
     secondary_tot_df = build_cycle4_calibration_frame(
         mohr_general_path=mohr_general_path,
-        mohr_opcap_path=mohr_opcap_path,
-        ca_sco_annual_path=ca_sco_path,
         alfin_units_path=alfin_units_path,
         eavs_timeseries_path=eavs_timeseries_path,
         eavs_geo_bridge_path=eavs_geo_bridge_path,
-        state_comptrollers_path=state_comptrollers_path,
-        dim_county_2022_path=dim_county_2022_path,
         pdb_county_path=pdb_county_path,
         mode="total",
         harmonized_df=budgets_df,
@@ -704,9 +662,7 @@ def run_w2_d2_pipeline(
     input_hashes: dict[str, str] = {}
     for p in (
         mohr_general_path,
-        mohr_opcap_path,
-        ca_sco_path,
-        state_comptrollers_path,
+        budgets_path,
         alfin_units_path,
         vendor_checkbooks_path,
         eavs_timeseries_path,
@@ -714,7 +670,7 @@ def run_w2_d2_pipeline(
         dim_county_2022_path,
     ):
         input_hashes[Path(p).name] = file_sha256(Path(p))
-    for opt_p in (mi_wa_va_rollup_path, mi_wa_va_actuals_path, vendor_checkbooks_v2_path):
+    for opt_p in (vendor_checkbooks_v2_path,):
         if opt_p is not None and Path(opt_p).is_file():
             input_hashes[Path(opt_p).name] = file_sha256(Path(opt_p))
     if pdb_county_path is not None and Path(pdb_county_path).is_file():
@@ -796,14 +752,19 @@ def run_w2_d2_pipeline(
         "raw_dollars_scale_trap_diagnostic": _raw_dollars_scale_trap_diagnostic(primary_op_df),
         "harmonized_outputs": {
             "county_election_budgets_harmonized": {
-                "parquet": build_res.budgets_parquet_path.name,
-                "odcs": build_res.budgets_odcs_path.name,
-                "row_count": build_res.budgets_row_count,
+                "parquet": Path(budgets_path).name,
+                "row_count": int(len(budgets_df)),
                 "col_count": int(len(budgets_df.columns)),
-                "size_bytes": int(build_res.budgets_parquet_path.stat().st_size),
-                "parquet_sha256": budgets_receipt["parquet_sha256"],
-                "source_system_counts": build_res.source_system_counts,
-                "coa_scope_counts": build_res.coa_scope_counts,
+                "size_bytes": int(Path(budgets_path).stat().st_size),
+                "parquet_sha256": file_sha256(Path(budgets_path)),
+                "source_system_counts": {
+                    str(k): int(v)
+                    for k, v in budgets_df["source_system"].value_counts().sort_index().items()
+                },
+                "coa_scope_counts": {
+                    str(k): int(v)
+                    for k, v in budgets_df["coa_scope_grade"].value_counts().sort_index().items()
+                },
                 "preferred_source_rows": int(budgets_df["is_preferred_source"].sum()),
                 "headline_comparable_rows": int(budgets_df["is_headline_comparable"].sum()),
                 "headline_duplicate_county_years": int(
@@ -896,16 +857,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--mohr-general", type=Path, required=True)
-    parser.add_argument("--mohr-opcap", type=Path, required=True)
-    parser.add_argument("--ca-sco", type=Path, required=True)
-    parser.add_argument("--state-comptrollers", type=Path, required=True)
+    parser.add_argument(
+        "--budgets", type=Path, required=True, help="county_election_budgets_harmonized.parquet"
+    )
     parser.add_argument("--alfin-units", type=Path, required=True)
     parser.add_argument("--vendor-checkbooks", type=Path, required=True)
     parser.add_argument("--eavs-timeseries", type=Path, required=True)
     parser.add_argument("--eavs-geo-bridge", type=Path, required=True)
     parser.add_argument("--dim-county-2022", type=Path, required=True)
-    parser.add_argument("--mi-wa-va-rollup", type=Path, default=None)
-    parser.add_argument("--mi-wa-va-actuals", type=Path, default=None)
     parser.add_argument("--vendor-checkbooks-v2", type=Path, default=None)
     parser.add_argument("--pdb-county", type=Path, default=None)
     args = parser.parse_args(argv)
@@ -913,16 +872,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     summary = run_w2_d2_pipeline(
         output_dir=args.output_dir,
         mohr_general_path=args.mohr_general,
-        mohr_opcap_path=args.mohr_opcap,
-        ca_sco_path=args.ca_sco,
-        state_comptrollers_path=args.state_comptrollers,
+        budgets_path=args.budgets,
         alfin_units_path=args.alfin_units,
         vendor_checkbooks_path=args.vendor_checkbooks,
         eavs_timeseries_path=args.eavs_timeseries,
         eavs_geo_bridge_path=args.eavs_geo_bridge,
         dim_county_2022_path=args.dim_county_2022,
-        mi_wa_va_rollup_path=args.mi_wa_va_rollup,
-        mi_wa_va_actuals_path=args.mi_wa_va_actuals,
         vendor_checkbooks_v2_path=args.vendor_checkbooks_v2,
         pdb_county_path=args.pdb_county,
     )

@@ -1,6 +1,6 @@
 import { parquetMetadata, parquetReadObjects } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
-import { layerFromTags, tableKey, type CatalogDatasetMeta, type DdkCatalogState } from './catalog.js';
+import { datasetLayer, tableKey, type CatalogDatasetMeta, type DdkCatalogState } from './catalog.js';
 
 // The full catalog, because the compact one leaves out column definitions.
 const CATALOG_URL = 'https://ddk.spicygov.ai/api/catalogs/eavs-clc';
@@ -122,8 +122,9 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
       datasets.push({
         alias,
         name: String(meta?.title ?? alias),
-        layer: layerFromTags(meta?.tags),
-        description: String(meta?.description ?? ''),
+        layer: datasetLayer(meta),
+        // Newer releases state the description once, in the table's contract.
+        description: String(meta?.description ?? meta?.contract?.description?.purpose ?? ''),
         rows: entry.rows,
         sizeBytes: entry.sizeBytes,
         columns: columnDetails.map((c) => c.name),

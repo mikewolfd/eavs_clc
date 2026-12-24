@@ -35,13 +35,10 @@ test('loadOptionalParquetTable returns [] cleanly when table is absent from mani
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     fetchedUrls.push(url);
-    if (url.includes('/api/catalogs/eavs-clc')) {
+    // The catalog must come from the same release as the files.
+    if (url === 'https://example.invalid/catalog.ddk.json') {
       return new Response(
-        JSON.stringify({
-          catalogVersion: 'test',
-          activeReleaseId: 'test-release',
-          catalog: { datasets: [], extensions: {} },
-        }),
+        JSON.stringify({ datasets: [], extensions: {} }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }

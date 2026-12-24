@@ -5,7 +5,7 @@ import csv
 from pathlib import Path
 import re
 
-from eavs.known_errors import load_errata_index
+from eavs.provenance import load_upstream_errata
 
 REPO = Path(__file__).resolve().parents[1]
 ASSETS = REPO / "eavs" / "assets"
@@ -48,10 +48,10 @@ def test_each_correction_belongs_to_a_known_error():
         assert row["Year"] in error["years"].split(";"), row
 
 
-def test_the_tables_can_read_every_error():
-    # An error at one office has to name it, or building the answer tables stops.
-    index = load_errata_index()
-    assert (2012, "WI", "5509722450") in index.all_juris_fips10_keys
+def test_each_place_that_the_evidence_names_is_listed():
+    for row in load_upstream_errata().itertuples():
+        named = re.findall(r"\b\d{4}\|[A-Z]{2}\|(\d{10})\b", row.evidence_summary)
+        assert set(named) <= set(row.places.split(";")), row.erratum_id
 
 
 def test_each_correction_says_what_to_do_and_where():

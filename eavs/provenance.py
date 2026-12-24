@@ -134,12 +134,30 @@ UPSTREAM_ERRATA_COLUMNS: tuple[str, ...] = (
     "state_abbr",
     "years",
     "scope",
+    "places",
     "affected_columns",
+    "marks",
     "severity",
     "pipeline_handling",
     "evidence_summary",
     "source_reference",
 )
+# `places` lists the ten-digit codes of the offices that an error affects, in each of its years. An
+# error with none, or with the scope statewide, affects its whole state. `marks` says what the
+# tables made from the survey do about it. An error with none only explains other corrections.
+UPSTREAM_ERRATA_MARKS: frozenset[str] = frozenset(
+    {
+        "error",  # the row says that it has a known error
+        "registration",  # voter list numbers and rates are left out
+        "mail",  # mail ballot rates are left out
+        "pollworkers",  # rates with poll workers or polling places are left out
+        "pollworker_minimum",  # poll workers are the legal minimum, not a count
+        "turnout",  # turnout rates are left out
+        "blanks_in_other",  # MIT's votes for other candidates include blank ballots
+        "town_codes_shifted",  # towns have each other's numbers
+    }
+)
+UPSTREAM_ERRATA_MAY_BE_EMPTY: frozenset[str] = frozenset({"places", "marks"})
 UPSTREAM_ERRATA_SCOPES: frozenset[str] = frozenset(
     {"statewide", "jurisdiction", "multi_jurisdiction"}
 )
@@ -167,7 +185,9 @@ def load_upstream_errata(path: Path | None = None) -> pd.DataFrame:
     out = df.loc[:, list(UPSTREAM_ERRATA_COLUMNS)].copy()
     for col in UPSTREAM_ERRATA_COLUMNS:
         out[col] = out[col].astype("string").str.strip()
-        if out[col].isna().any() or (out[col] == "").any():
+        if col in UPSTREAM_ERRATA_MAY_BE_EMPTY:
+            out[col] = out[col].fillna("")
+        elif out[col].isna().any() or (out[col] == "").any():
             raise ValueError(f"upstream_errata column '{col}' contains empty or null values.")
 
     out["state_abbr"] = out["state_abbr"].str.upper()
@@ -207,6 +227,17 @@ def load_upstream_errata(path: Path | None = None) -> pd.DataFrame:
             raise ValueError(
                 f"upstream_errata '{err_id}' has empty token in affected_columns: {raw_cols!r}"
             )
+
+    for err_id, scope, raw_places, raw_marks in zip(
+        out["erratum_id"], out["scope"], out["places"], out["marks"], strict=True
+    ):
+        if raw_places and not re.fullmatch(r"\d{10}(;\d{10})*", raw_places):
+            raise ValueError(f"upstream_errata '{err_id}' has malformed places: {raw_places!r}")
+        if scope == "jurisdiction" and not raw_places:
+            raise ValueError(f"upstream_errata '{err_id}' has scope 'jurisdiction' but no places.")
+        unknown = set(raw_marks.split(";")) - UPSTREAM_ERRATA_MARKS if raw_marks else set()
+        if unknown:
+            raise ValueError(f"upstream_errata '{err_id}' has unknown marks: {sorted(unknown)}")
 
     bad_sev = sorted(set(out["severity"].tolist()) - UPSTREAM_ERRATA_SEVERITIES)
     if bad_sev:

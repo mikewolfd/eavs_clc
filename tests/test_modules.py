@@ -1658,7 +1658,7 @@ def test_load_upstream_errata_curated_asset_and_schema_validation(tmp_path: Path
 
     valid_header = ",".join(UPSTREAM_ERRATA_COLUMNS)
     valid_row = (
-        "TEST_ERR_1,VT,2020;2024,statewide,trans_tot;retrn_tot,high,"
+        "TEST_ERR_1,VT,2020;2024,statewide,,trans_tot;retrn_tot,,high,"
         "Flagged in QA,Observed anomaly,EAVS v2.0"
     )
 
@@ -1672,7 +1672,7 @@ def test_load_upstream_errata_curated_asset_and_schema_validation(tmp_path: Path
         ("empty.csv", f"{valid_header}\n", "is empty"),
         (
             "blank_val.csv",
-            f"{valid_header}\nTEST_ERR_1,VT,2024,statewide,trans_tot,high,,ev,ref\n",
+            f"{valid_header}\nTEST_ERR_1,VT,2024,statewide,,trans_tot,,high,,ev,ref\n",
             "empty or null",
         ),
         (
@@ -1682,33 +1682,48 @@ def test_load_upstream_errata_curated_asset_and_schema_validation(tmp_path: Path
         ),
         (
             "bad_state.csv",
-            f"{valid_header}\nTEST_1,VERMONT,2024,statewide,trans_tot,high,h,e,r\n",
+            f"{valid_header}\nTEST_1,VERMONT,2024,statewide,,trans_tot,,high,h,e,r\n",
             "invalid state_abbr",
         ),
         (
             "bad_years_fmt.csv",
-            f"{valid_header}\nTEST_1,VT,2024-2025,statewide,trans_tot,high,h,e,r\n",
+            f"{valid_header}\nTEST_1,VT,2024-2025,statewide,,trans_tot,,high,h,e,r\n",
             "malformed years",
         ),
         (
             "unsorted_years.csv",
-            f"{valid_header}\nTEST_1,VT,2024;2020,statewide,trans_tot,high,h,e,r\n",
+            f"{valid_header}\nTEST_1,VT,2024;2020,statewide,,trans_tot,,high,h,e,r\n",
             "sorted unique years",
         ),
         (
             "bad_scope.csv",
-            f"{valid_header}\nTEST_1,VT,2024,county_typo,trans_tot,high,h,e,r\n",
+            f"{valid_header}\nTEST_1,VT,2024,county_typo,,trans_tot,,high,h,e,r\n",
             "invalid scope",
         ),
         (
             "empty_col_tok.csv",
-            f"{valid_header}\nTEST_1,VT,2024,statewide,trans_tot;;retrn_tot,high,h,e,r\n",
+            f"{valid_header}\nTEST_1,VT,2024,statewide,,trans_tot;;retrn_tot,,high,h,e,r\n",
             "empty token",
         ),
         (
             "bad_severity.csv",
-            f"{valid_header}\nTEST_1,VT,2024,statewide,trans_tot,extreme,h,e,r\n",
+            f"{valid_header}\nTEST_1,VT,2024,statewide,,trans_tot,,extreme,h,e,r\n",
             "invalid severity",
+        ),
+        (
+            "bad_places.csv",
+            f"{valid_header}\nTEST_1,VT,2024,jurisdiction,50003,trans_tot,,high,h,e,r\n",
+            "malformed places",
+        ),
+        (
+            "no_places.csv",
+            f"{valid_header}\nTEST_1,VT,2024,jurisdiction,,trans_tot,,high,h,e,r\n",
+            "but no places",
+        ),
+        (
+            "bad_marks.csv",
+            f"{valid_header}\nTEST_1,VT,2024,statewide,,trans_tot,typo,high,h,e,r\n",
+            "unknown marks",
         ),
     ]
     for fname, content, match in bad_cases:
@@ -1730,8 +1745,8 @@ def test_write_build_manifest_custom_errata_relative_path_and_determinism(tmp_pa
     header = ",".join(UPSTREAM_ERRATA_COLUMNS)
     errata_csv.write_text(
         f"{header}\n"
-        "E_VT,VT,2020;2024,multi_jurisdiction,FIPSCode,critical,Rollup,Shifted,EAVS\n"
-        "E_AL,AL,2024,statewide,trans_tot;mail_trans_tot,critical,Quarantine,Dup,EAVS\n",
+        "E_VT,VT,2020;2024,multi_jurisdiction,,FIPSCode,error,critical,Rollup,Shifted,EAVS\n"
+        "E_AL,AL,2024,statewide,,trans_tot;mail_trans_tot,error,critical,Quarantine,Dup,EAVS\n",
         encoding="utf-8",
     )
 

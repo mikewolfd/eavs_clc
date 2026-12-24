@@ -231,7 +231,8 @@ def load_upstream_errata(path: Path | None = None) -> pd.DataFrame:
     for err_id, scope, raw_places, raw_marks in zip(
         out["erratum_id"], out["scope"], out["places"], out["marks"], strict=True
     ):
-        if raw_places and not re.fullmatch(r"\d{10}(;\d{10})*", raw_places):
+        # A code that starts with 00 has lost its state, so it would match no place.
+        if raw_places and not re.fullmatch(r"(?!00)\d{10}(;(?!00)\d{10})*", raw_places):
             raise ValueError(f"upstream_errata '{err_id}' has malformed places: {raw_places!r}")
         if scope == "jurisdiction" and not raw_places:
             raise ValueError(f"upstream_errata '{err_id}' has scope 'jurisdiction' but no places.")

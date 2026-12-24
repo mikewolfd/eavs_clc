@@ -22,6 +22,7 @@ SINGLE_COLUMNS = {
     *("regist_tot", "regist_actv", "regist_inctv", "regist_oth", "remov_tot", "remov_death"),
     *("turnout_tot", "turnout_ed", "turnout_ev", "turnout_mail", "turnout_uocava"),
     *("mail_trans_tot", "mail_ret", "mail_count", "mail_unret", "mail_oth1", "mail_rej_tot"),
+    "mail_rej_nomatchsign",
     *(f"mail_rej_oth{number}" for number in (1, 2, 3, 4)),
     *("pollplace_tot", "pollplace_ed_tot", "pollplace_ed_noneo", "pollplace_ed_eo"),
     *("pworker_tot", "pworker_under18", "pworker_18to25", "pworker_26to40"),

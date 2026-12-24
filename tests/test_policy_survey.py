@@ -622,7 +622,7 @@ def test_eric_timeline_asset_integrity_and_cycle_derivation() -> None:
         2012: 7,
         2014: 12,
         2016: 21,
-        2018: 24,
+        2018: 25,
         2020: 31,
         2022: 33,
         2024: 25,

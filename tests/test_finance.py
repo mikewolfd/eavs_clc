@@ -977,6 +977,18 @@ def test_irs990_government_grantee_filter_and_county_name_first_resolution() -> 
     assert classify_irs990_government_grantee("Citizens Oversight Inc", "501(c)(3)") is False
     assert classify_irs990_government_grantee("WEBB COUNTY", "Gov") is True
     assert classify_irs990_government_grantee("DALLAS COUNTY ELECTIONS", "N/A") is True
+    for state_office in (
+        "NJ Department of StateDivision of",
+        "CT Secretary of the State",
+        "MA Secretary of the Commonwealths",
+        "North Carolina State Board of Elect",
+        "South Carolina State Election Commi",
+        "Office of the Minnesota Secretary o",
+        "Iowa Office of the Secretary of Sta",
+        "New Mexico Office of the Secretary",
+    ):
+        assert classify_irs990_government_grantee(state_office, None) is True, state_office
+    assert classify_irs990_government_grantee("Michigan Center for Election Law an", None) is False
 
     dim22 = pd.DataFrame(
         [

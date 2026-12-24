@@ -555,7 +555,7 @@ def run_w2_d2_pipeline(
     vendor_checkbooks_v2_path: Path | None = None,
     pdb_county_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build the vendor checkbooks, read the published budgets and emit ``w2_d2_calibration_oracle.json``."""
+    """Build the vendor checkbooks and write ``w2_d2_calibration_oracle.json``."""
     out_root = Path(output_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     free_gib_start = assert_disk_headroom(out_root)

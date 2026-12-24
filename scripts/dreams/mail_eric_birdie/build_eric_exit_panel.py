@@ -934,7 +934,10 @@ def _parse_co_2026_workbooks(
                 continue
             df_t = pd.read_excel(xf, sheet_name=sname)
             first_col = df_t.columns[0]
-            num_cols = list(df_t.columns[1:])
+            # The last column, Grand Total, adds up the others.
+            *num_cols, total_col = df_t.columns[1:]
+            if str(total_col).strip().lower() != "grand total":
+                raise ValueError(f"Colorado {sname}: the last column is {total_col}, not a total.")
             cur_fips = None
             cur_cname = ""
             for _, r in df_t.iterrows():
@@ -951,6 +954,11 @@ def _parse_co_2026_workbooks(
                         continue
                     vals = [pd.to_numeric(r[c], errors="coerce") for c in num_cols]
                     row_sum = int(sum(int(v) for v in vals if pd.notna(v)))
+                    if row_sum != r[total_col]:
+                        raise ValueError(
+                            f"Colorado {sname}, {cur_cname}, {lbl}: the sources add up to "
+                            f"{row_sum}, but the total is {r[total_col]}."
+                        )
                     rec = _ensure_cm(cur_fips, cur_cname, m_num, "CO_2026_Nov_Trans_AVR")
                     if lbl.upper() == "VOTER ELIGIBLE NEW":
                         rec["new_registrations"] = row_sum

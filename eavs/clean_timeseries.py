@@ -8,15 +8,8 @@ from yaml import safe_load
 
 from eavs.config import CLEANED_DATA_DIR, RAW_DATA_DIR
 from eavs.fips import derive_county_fips, normalize_fips_series, normalize_state_full
+from eavs.io import write_parquet_atomic
 from eavs.sentinels import ID_COLUMNS, clean_sentinels
-
-PARQUET_KWARGS = {
-    "index": False,
-    "engine": "pyarrow",
-    "compression": "zstd",
-    "compression_level": 3,
-    "write_statistics": True,
-}
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
 
@@ -193,10 +186,9 @@ def clean_timeseries(
     target_path = (
         Path(out_path) if out_path is not None else CLEANED_DATA_DIR / "timeseries.parquet"
     )
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(target_path, **PARQUET_KWARGS)
-    anomalies_df.to_parquet(
-        target_path.with_name(f"{target_path.stem}_negative_anomalies.parquet"), **PARQUET_KWARGS
+    write_parquet_atomic(df, target_path)
+    write_parquet_atomic(
+        anomalies_df, target_path.with_name(f"{target_path.stem}_negative_anomalies.parquet")
     )
     logger.info(f"Saved ZSTD timeseries parquet + anomaly log: {target_path}")
 

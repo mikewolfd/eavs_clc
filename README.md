@@ -78,7 +78,7 @@ To download the data from the [EAC Website](https://www.eac.gov/research-and-dat
 uv run -m eavs.download
 ```
 
-This downloads the raw data into `data/raw/{year}/{version}/`. It also verifies the data file contents against a SHA256 checksum.
+This downloads the raw data into `data/raw/{year}/{version}/`. A file is only saved once its SHA256 checksum matches the manifest. If a download fails, or a file already there has the wrong checksum, the run stops with an error.
 
 #### Timeseries pipeline (2004-2024)
 
@@ -113,10 +113,12 @@ Some counties (roughly 3000/6000) from the EAVS dataset may benefit from further
 
 ### Data used
 
-Specifically, the following instructions will download the following, and combine with the [`combined.parquet`](./data/cleaned/combined.parquet) file obtained from the previous section:
+Specifically, the following instructions will download the following, and combine with the `data/cleaned/timeseries.parquet` file from the timeseries pipeline above:
 
 - [Rural-Urban Continuum Codes 2023](https://www.ers.usda.gov/data-products/rural-urban-continuum-codes) (RUCC). See also maps and details [here](https://www.ers.usda.gov/data-products/rural-urban-continuum-codes/documentation).
   
+- [County Typology Codes 2025](https://www.ers.usda.gov/data-products/county-typology-codes) (ERSCT): each county's main industry, and measures such as housing stress and population loss. Connecticut's planning regions have only the metro code and three of the measures; USDA gives the others for its former counties.
+
 - [Urban Influence Codes 2024](https://www.ers.usda.gov/data-products/urban-influence-codes) (UIC). See also maps and details [here](https://www.ers.usda.gov/data-products/urban-influence-codes/documentation).
 
 ### Working with the data
@@ -131,7 +133,7 @@ Run
 uv run -m usda_ers.download
 ```
 
-This downloads the raw data into `data/external/usda_ers/raw/{measure}/{year}/{version}/`. It also verifies the data file contents against a SHA256 checksum.
+This downloads the raw data into `data/external/usda_ers/raw/{measure}/{year}/{version}/`, with the same checksum rules as above.
 
 #### Data cleaning`
 
@@ -143,7 +145,7 @@ uv run -m usda_ers.clean
 
 This processes cleaned data with human-readable column names into `data/external/usda_ers/processed/{measure}/{year}.[csv|parqet]`. 
 
-Then these processed ERS data would be combined with the above processed EAVS data [above](./data/cleaned/combined.parquet) by appending additional county-level metadata columns from the former to the latter, and the final output file is [`data/enriched/enr_eavs.parquet`](./data/enriched/enr_eavs.parquet).
+The USDA columns are then added to the 2020, 2022 and 2024 rows of `data/cleaned/timeseries.parquet` by `county_fips`, and saved as `data/enriched/enr_eavs.parquet`. Earlier elections are left out, because the USDA codes describe 2020 and later.
 
 
 ## Notebooks

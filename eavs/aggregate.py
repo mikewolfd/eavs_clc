@@ -6,7 +6,6 @@ import numpy as np
 import pandas as pd
 
 from eavs.config import CLEANED_DATA_DIR, EXTERNAL_DATA_DIR, PROCESSED_DATA_DIR
-from eavs.io import write_parquet_atomic
 
 # CVAP: U.S. Census Bureau, "Citizen Voting Age Population by Race and Ethnicity",
 # special tabulation from the 2020-2024 ACS 5-year estimates (State file; only the
@@ -242,7 +241,8 @@ def main():
         logger.warning("Aggregation produced no output — skipping write.")
         return
 
-    write_parquet_atomic(df, OUTPUT_PATH)
+    PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(OUTPUT_PATH, index=False, compression="zstd", compression_level=3)
     logger.info(f"Saved: {OUTPUT_PATH}")
 
     over_one = df[df["registration_rate"] > 1.0][["State_Abbr", "Year", "registration_rate"]]

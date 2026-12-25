@@ -1,0 +1,15 @@
+year,state,total,parts
+2012,CT,regist_tot,regist_actv;regist_inctv
+2014,MI,turnout_ed,turnout_tot;-turnout_uocava;-turnout_mail;-turnout_prov;-turnout_ev;-turnout_allmail;-turnout_oth
+2016,IN,reg_tot,reg_valid;reg_prereg;reg_dup;reg_updt;reg_rej;reg_injurischng;reg_outjurischng;reg_oth1;reg_oth2;reg_oth3
+2018,CT,remov_tot,remov_moved;remov_death;remov_convic;remov_novote;remov_voterreq;remov_duplicate;remov_incomp;remov_oth1;remov_oth2;remov_oth3
+2018,CT,turnout_tot,turnout_ed;turnout_uocava;turnout_mail;turnout_prov;turnout_ev;turnout_allmail;turnout_oth
+2018,IN,reg_tot,reg_valid;reg_prereg;reg_dup;reg_updt;reg_rej;reg_injurischng;reg_outjurischng;reg_oth1;reg_oth2;reg_oth3
+2018,IN,turnout_tot,turnout_ed;turnout_uocava;turnout_mail;turnout_prov;turnout_ev;turnout_allmail;turnout_oth
+2018,KY,confnotc_tot,confnotc_nochange;confnotc_update;confnotc_invalid;confnotc_udeliv;confnotc_unret;confnotc_oth1;confnotc_oth2;confnotc_oth3
+2018,NY,turnout_tot,turnout_ed;turnout_uocava;turnout_mail;turnout_prov;turnout_ev;turnout_allmail;turnout_oth
+2020,RI,turnout_tot,turnout_ed;turnout_uocava;turnout_mail;turnout_prov;turnout_ev;turnout_allmail;turnout_oth
+2022,IN,mail_rej_tot,mail_rej_*
+2022,IN,prov_rej_tot,prov_rej_*
+2022,IN,reg_tot,reg_valid;reg_prereg;reg_dup;reg_updt;reg_rej;reg_injurischng;reg_outjurischng;reg_oth1;reg_oth2;reg_oth3
+2022,IN,turnout_tot,turnout_ed;turnout_uocava;turnout_mail;turnout_prov;turnout_ev;turnout_allmail;turnout_oth

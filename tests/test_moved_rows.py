@@ -87,3 +87,23 @@ def test_lines_about_states_that_the_file_lacks_are_left_out():
 
 def test_the_real_list_can_be_read():
     assert set(load_moved_rows().columns) == {"eavs_row_id", "numbers_are_on", "columns"}
+
+
+def sums(*lines: tuple[str, str, str, str]) -> pd.DataFrame:
+    return pd.DataFrame(lines, columns=["year", "state", "total", "parts"])
+
+
+def test_a_total_that_was_added_up_from_two_places_is_added_up_again():
+    # Towns 1 and 2 have each other's inactive voters, and the file added the totals up like that.
+    mixed = survey().assign(
+        State_Abbr="ME", actv=[100, 200, 300, 400, 500], inctv=[2, 1, 3, -88, 5]
+    )
+    mixed["regist_tot"] = [102, 201, 999, 400, 505]
+    swap = moved((A, B, "inctv"), (B, A, "inctv"))
+    out = move_rows(mixed, swap, sums(("2012", "ME", "regist_tot", "actv;inctv")))
+    assert out["regist_tot"].tolist() == [101, 202, 999, 400, 505]
+    # The other way around: active voters are what is left of the total.
+    out = move_rows(mixed, swap, sums(("2012", "ME", "actv", "regist_tot;-inctv")))
+    assert out["actv"].tolist() == [101, 199, 300, 400, 500]
+    with pytest.raises(ValueError, match="is right in ME 2012"):
+        move_rows(mixed, moved(), sums(("2012", "ME", "regist_tot", "actv;inctv")))

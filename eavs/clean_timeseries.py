@@ -20,6 +20,7 @@ from eavs.fips import (
 from eavs.io import to_arrow_string, write_parquet_atomic
 from eavs.moved_rows import load_moved_rows, move_rows
 from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize
+from eavs.zeros_2006 import fix_zeros_2006, load_zeros_2006
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
 
@@ -177,6 +178,8 @@ def clean_timeseries(
     df, missingness_df, anomalies_df, sentinel_ledger_df = clean_sentinels_and_summarize(
         df, summary_cols=None, numeric_hint_cols=tracked_numeric
     )
+    if {"Year", "State_Abbr", "FIPSCode"}.issubset(df.columns):
+        df = fix_zeros_2006(df, load_zeros_2006())
     if not anomalies_df.empty:
         logger.warning(f"Quarantined {len(anomalies_df)} non-sentinel negative value(s).")
 

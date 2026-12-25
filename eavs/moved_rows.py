@@ -6,7 +6,7 @@ one table sorted the places another way ("WEST HAVEN" before or after "WESTBROOK
 rows are wrong. `assets/moved_rows.csv` lists each place, the row that holds its numbers, and the
 columns that slipped; one with a `!` in front stayed on its own row. An empty `numbers_are_on` means
 that the file lost the place's number: a column that slid down a list drops the numbers at its end.
-An empty `eavs_row_id` means that the number on that row can't be given to a place, so it is dropped.
+An empty `eavs_row_id` means that the number on that row can't be given to a place: it is dropped.
 """
 
 from __future__ import annotations

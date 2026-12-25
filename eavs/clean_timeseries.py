@@ -10,6 +10,7 @@ from pandera.io import from_yaml
 import pyarrow as pa
 from yaml import safe_load
 
+from eavs.changed_values import COLUMNS, changed_values
 from eavs.config import CLEANED_DATA_DIR, RAW_DATA_DIR
 from eavs.fips import (
     assign_eavs_row_id,
@@ -168,7 +169,8 @@ def clean_timeseries(
     # timeseries.parquet and sidecar ledgers share an exact 1:1 row key.
     if {"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"}.issubset(df.columns):
         df.insert(0, "eavs_row_id", assign_eavs_row_id(df))
-        df = move_rows(df, load_moved_rows(), load_sums())
+        filed = df
+        df, source_rows = move_rows(df, load_moved_rows(), load_sums())
 
     tracked_numeric = [
         c["raw_name"]
@@ -178,8 +180,10 @@ def clean_timeseries(
     df, missingness_df, anomalies_df, sentinel_ledger_df = clean_sentinels_and_summarize(
         df, summary_cols=None, numeric_hint_cols=tracked_numeric
     )
-    if {"Year", "State_Abbr", "FIPSCode"}.issubset(df.columns):
+    changed_df = pd.DataFrame(columns=list(COLUMNS)).astype(COLUMNS)
+    if "eavs_row_id" in df.columns:
         df = fix_zeros_2006(df, load_zeros_2006())
+        changed_df = changed_values(filed, df, source_rows)
     if not anomalies_df.empty:
         logger.warning(f"Quarantined {len(anomalies_df)} non-sentinel negative value(s).")
 
@@ -226,6 +230,11 @@ def clean_timeseries(
     write_parquet_atomic(
         anomalies_df,
         target_path.with_name(f"{target_path.stem}_negative_anomalies.parquet"),
+        single_row_group=True,
+    )
+    write_parquet_atomic(
+        changed_df,
+        target_path.with_name(f"{target_path.stem}_changed_values.parquet"),
         single_row_group=True,
     )
     logger.info(f"Saved ZSTD timeseries parquet + missingness/sentinel/anomaly logs: {target_path}")

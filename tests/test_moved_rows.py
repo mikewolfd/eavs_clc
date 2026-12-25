@@ -27,7 +27,7 @@ def moved(*lines: tuple[str, str, str]) -> pd.DataFrame:
 
 def test_a_chain_of_rows_moves_at_once_and_other_columns_stay():
     chain = moved((A, B, "regist_*"), (B, C, "regist_*"), (C, A, "regist_*"))
-    out = move_rows(survey(), chain)
+    out, _ = move_rows(survey(), chain)
     assert out["regist_tot"].tolist()[:3] == [20, 30, 10]
     assert out["regist_com"].tolist()[:3] == ["b", "c", "a"]
     assert out["regist_tot"].iloc[4] == 50
@@ -37,7 +37,7 @@ def test_a_chain_of_rows_moves_at_once_and_other_columns_stay():
 
 def test_a_named_column_can_stay_on_its_own_row():
     swap = moved((A, B, "reg*;!regist_*"), (B, A, "!regist_*;reg*"))
-    out = move_rows(survey(), swap)
+    out, _ = move_rows(survey(), swap)
     assert out["reg_tot"].tolist()[:2] == [2, 1]
     assert out["regist_tot"].tolist()[:2] == [10, 20]
 
@@ -46,7 +46,7 @@ def test_a_place_whose_number_the_file_lost_becomes_empty():
     # A column that slid down the list by one: town 1's number is lost, and its row's is used.
     slid = survey()
     slid.loc[:3, "regist_tot"] = [20, 30, 40, 0]
-    out = move_rows(
+    out, _ = move_rows(
         slid, moved(*[(p, s, "regist_tot") for p, s in [(A, ""), (B, A), (C, B), (D, C)]])
     )
     assert out["regist_tot"].isna().tolist()[:4] == [True, False, False, False]
@@ -58,7 +58,7 @@ def test_a_number_that_belongs_to_nobody_is_dropped():
     lines = [(A, B, "regist_tot"), (B, C, "regist_tot"), (C, "", "regist_tot")]
     with pytest.raises(ValueError, match="twice or lose"):
         move_rows(survey(), moved(*lines))
-    out = move_rows(survey(), moved(*lines, ("", A, "regist_tot")))
+    out, _ = move_rows(survey(), moved(*lines, ("", A, "regist_tot")))
     assert out["regist_tot"].tolist()[:2] == [20, 30]
     assert out["regist_tot"].isna().tolist()[:3] == [False, False, True]
 
@@ -82,7 +82,7 @@ def test_a_wrong_line_stops_the_build(lines, message):
 
 def test_lines_about_states_that_the_file_lacks_are_left_out():
     other = "2012|VT|5000000001|TOWN 1|1", "2012|VT|5000000002|TOWN 2|1"
-    assert move_rows(survey(), moved((*other, "regist_*"))).equals(survey())
+    assert move_rows(survey(), moved((*other, "regist_*")))[0].equals(survey())
 
 
 def test_the_real_list_can_be_read():
@@ -100,10 +100,10 @@ def test_a_total_that_was_added_up_from_two_places_is_added_up_again():
     )
     mixed["regist_tot"] = [102, 201, 999, 400, 505]
     swap = moved((A, B, "inctv"), (B, A, "inctv"))
-    out = move_rows(mixed, swap, sums(("2012", "ME", "regist_tot", "actv;inctv")))
+    out, _ = move_rows(mixed, swap, sums(("2012", "ME", "regist_tot", "actv;inctv")))
     assert out["regist_tot"].tolist() == [101, 202, 999, 400, 505]
     # The other way around: active voters are what is left of the total.
-    out = move_rows(mixed, swap, sums(("2012", "ME", "actv", "regist_tot;-inctv")))
+    out, _ = move_rows(mixed, swap, sums(("2012", "ME", "actv", "regist_tot;-inctv")))
     assert out["actv"].tolist() == [101, 199, 300, 400, 500]
     with pytest.raises(ValueError, match="is right in ME 2012"):
         move_rows(mixed, moved(), sums(("2012", "ME", "regist_tot", "actv;inctv")))

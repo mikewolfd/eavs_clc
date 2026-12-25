@@ -37,7 +37,7 @@ def load_sums(path: Path | None = None) -> pd.DataFrame:
 
 def move_rows(
     df: pd.DataFrame, moved: pd.DataFrame, sums: pd.DataFrame | None = None
-) -> pd.DataFrame:
+) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
     """Give every listed place its own numbers, all at once, so that a chain of rows can swap.
 
     Lines about a state and year that `df` lacks are left out, so a part of the survey can be
@@ -45,6 +45,8 @@ def move_rows(
     one that would use a number twice or lose one. A place whose number the file lost becomes empty,
     and the row that then holds nobody's number may only have a 0, nothing, or a repeat of a used
     number, unless a line without a place says to drop it. Then add up the totals in `sums` again.
+    The second result gives, for each column that moved, the row that each row's number was on: -1
+    if the file lost it.
     """
     position = pd.Series(np.arange(len(df)), index=df["eavs_row_id"])
     state_year = slice(0, len("2004|AL"))
@@ -99,7 +101,7 @@ def move_rows(
         order_of[column] = order
     for line in () if sums is None else sums.itertuples():
         out[line.total] = add_up_again(df, out, line, order_of)
-    return out
+    return out, order_of
 
 
 def add_up_again(

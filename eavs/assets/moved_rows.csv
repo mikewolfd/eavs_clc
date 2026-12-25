@@ -3273,41 +3273,41 @@ eavs_row_id,numbers_are_on,columns
 2016|VT|5002763775|SHARON|1,2016|VT|5000165050|SHOREHAM|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*
 2016|VT|5002769550|SPRINGFIELD|1,2016|VT|5000562200|ST. JOHNSBURY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*
 2018|CT|0900123890|EASTON TOWN|1,2018|CT|0901521860|EASTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900123890|EASTON TOWN|1,2018|CT|0901521860|EASTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900123890|EASTON TOWN|1,2018|CT|0901521860|EASTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900322630|EAST HARTFORD TOWN|1,2018|CT|0900922910|EAST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900322630|EAST HARTFORD TOWN|1,2018|CT|0900922910|EAST HAVEN TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900322630|EAST HARTFORD TOWN|1,2018|CT|0900922910|EAST HAVEN TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900324800|EAST WINDSOR TOWN|1,2018|CT|0900123890|EASTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900324800|EAST WINDSOR TOWN|1,2018|CT|0900123890|EASTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900324800|EAST WINDSOR TOWN|1,2018|CT|0900123890|EASTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900352140|NEWINGTON TOWN|1,2018|CT|0901152350|NEW LONDON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900352140|NEWINGTON TOWN|1,2018|CT|0901152350|NEW LONDON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900352140|NEWINGTON TOWN|1,2018|CT|0901152350|NEW LONDON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900370550|SOUTHINGTON TOWN|1,2018|CT|0900969640|SOUTHBURY TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900370550|SOUTHINGTON TOWN|1,2018|CT|0900969640|SOUTHBURY TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900370550|SOUTHINGTON TOWN|1,2018|CT|0900969640|SOUTHBURY TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900371390|SOUTH WINDSOR TOWN|1,2018|CT|0900370550|SOUTHINGTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900371390|SOUTH WINDSOR TOWN|1,2018|CT|0900370550|SOUTHINGTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900371390|SOUTH WINDSOR TOWN|1,2018|CT|0900370550|SOUTHINGTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900382590|WEST HARTFORD TOWN|1,2018|CT|0900982870|WEST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900382590|WEST HARTFORD TOWN|1,2018|CT|0900982870|WEST HAVEN TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900382590|WEST HARTFORD TOWN|1,2018|CT|0900982870|WEST HAVEN TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900552630|NEW MILFORD TOWN|1,2018|CT|0900352140|NEWINGTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900552630|NEW MILFORD TOWN|1,2018|CT|0900352140|NEWINGTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900552630|NEW MILFORD TOWN|1,2018|CT|0900352140|NEWINGTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900722490|EAST HAMPTON TOWN|1,2018|CT|0900322630|EAST HARTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900722490|EAST HAMPTON TOWN|1,2018|CT|0900322630|EAST HARTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900722490|EAST HAMPTON TOWN|1,2018|CT|0900322630|EAST HARTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900781680|WESTBROOK TOWN|1,2018|CT|0900382590|WEST HARTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900781680|WESTBROOK TOWN|1,2018|CT|0900382590|WEST HARTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900781680|WESTBROOK TOWN|1,2018|CT|0900382590|WEST HARTFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900922910|EAST HAVEN TOWN|1,2018|CT|0901123400|EAST LYME TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900922910|EAST HAVEN TOWN|1,2018|CT|0901123400|EAST LYME TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900922910|EAST HAVEN TOWN|1,2018|CT|0901123400|EAST LYME TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900969640|SOUTHBURY TOWN|1,2018|CT|0900371390|SOUTH WINDSOR TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900969640|SOUTHBURY TOWN|1,2018|CT|0900371390|SOUTH WINDSOR TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900969640|SOUTHBURY TOWN|1,2018|CT|0900371390|SOUTH WINDSOR TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0900982870|WEST HAVEN TOWN|1,2018|CT|0900781680|WESTBROOK TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0900982870|WEST HAVEN TOWN|1,2018|CT|0900781680|WESTBROOK TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0900982870|WEST HAVEN TOWN|1,2018|CT|0900781680|WESTBROOK TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0901123400|EAST LYME TOWN|1,2018|CT|0900324800|EAST WINDSOR TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0901123400|EAST LYME TOWN|1,2018|CT|0900324800|EAST WINDSOR TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0901123400|EAST LYME TOWN|1,2018|CT|0900324800|EAST WINDSOR TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0901152350|NEW LONDON TOWN|1,2018|CT|0900552630|NEW MILFORD TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0901152350|NEW LONDON TOWN|1,2018|CT|0900552630|NEW MILFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0901152350|NEW LONDON TOWN|1,2018|CT|0900552630|NEW MILFORD TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,precinct_*;pollplace_*;pworker_*
-2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;reg_outjurischng;regtot_*;regnew_*
+2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,reg_tot;reg_valid;reg_prereg;reg_injurischng;regtot_mail;regtot_inpers;regtot_online;regtot_dmv;regnew_mail;regnew_inpers;regnew_online;regnew_dmv
 2018|CT|0901521860|EASTFORD TOWN|1,2018|CT|0900322070|EAST GRANBY TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1;trans_us;trans_oc;retrn_us;retrn_oc
 2018|CT|0900322070|EAST GRANBY TOWN|1,2018|CT|0900722280|EAST HADDAM TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1;trans_us;trans_oc;retrn_us;retrn_oc
 2018|CT|0900722280|EAST HADDAM TOWN|1,2018|CT|0900722490|EAST HAMPTON TOWN|1,remov_moved;remov_death;trans_tot;retrn_tot;turnout_uocava;scanner_count1;trans_us;trans_oc;retrn_us;retrn_oc
@@ -3449,8 +3449,8 @@ eavs_row_id,numbers_are_on,columns
 2018|KY|2115700000|MARSHALL COUNTY|1,2018|KY|2114500000|MCCRACKEN COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
 2018|KY|2115900000|MARTIN COUNTY|1,2018|KY|2114700000|MCCREARY COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
 2018|KY|2116100000|MASON COUNTY|1,2018|KY|2114900000|MCLEAN COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
-2018|MO|2918900000|ST. LOUIS COUNTY|1,2018|MO|2951000000|ST. LOUIS CITY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
-2018|MO|2951000000|ST. LOUIS CITY|1,2018|MO|2918900000|ST. LOUIS COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
+2018|MO|2918900000|ST. LOUIS COUNTY|1,2018|MO|2951000000|ST. LOUIS CITY|1,sdr_*;reg_*;regtot_*;!regtot_online;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
+2018|MO|2951000000|ST. LOUIS CITY|1,2018|MO|2918900000|ST. LOUIS COUNTY|1,sdr_*;reg_*;regtot_*;!regtot_online;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2018|NY|3609100000|SARATOGA COUNTY|1,2018|NY|3608900000|ST. LAWRENCE COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
 2018|NY|3609300000|SCHENECTADY COUNTY|1,2018|NY|3609100000|SARATOGA COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
 2018|NY|3609500000|SCHOHARIE COUNTY|1,2018|NY|3609300000|SCHENECTADY COUNTY|1,turnout_uocava;turnout_mail;turnout_prov

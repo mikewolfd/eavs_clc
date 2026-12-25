@@ -20,6 +20,8 @@ ZERO_FILED = (
 )
 COLUMNS = {
     "eavs_row_id": "string",
+    "Year": "int64",
+    "State_Abbr": "string",
     "question": "string",
     "filed_number": "float64",
     "number": "float64",
@@ -46,7 +48,8 @@ def changed_values(
     row_ids = filed["eavs_row_id"].astype(str).to_numpy()
     names = filed["Jurisdiction_Name"].astype(str).str.title().to_numpy()
     years = filed["Year"].to_numpy(dtype=int)
-    places = (filed["State_Abbr"].astype(str) + filed["FIPSCode"].astype(str)).to_numpy()
+    states = filed["State_Abbr"].astype(str).to_numpy()
+    places = states + filed["FIPSCode"].astype(str).to_numpy()
     surveys = pd.Series(np.arange(len(filed))).groupby(places).indices
     if not (shown["eavs_row_id"].astype(str).to_numpy() == row_ids).all():
         raise ValueError("The rows of the two files are in different orders")
@@ -86,5 +89,6 @@ def changed_values(
                     "them was another office's. This is the same sum with this office's own ones."
                 )
                 why += other_years(row, now)
-            lines.append((row_ids[row], question, was[row], now[row], reason, on, why))
+            place = (row_ids[row], years[row], states[row])
+            lines.append((*place, question, was[row], now[row], reason, on, why))
     return pd.DataFrame(lines, columns=list(COLUMNS)).astype(COLUMNS)

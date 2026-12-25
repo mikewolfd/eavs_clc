@@ -234,7 +234,7 @@ def clean_timeseries(
     )
     write_parquet_atomic(
         changed_df,
-        target_path.with_name(f"{target_path.stem}_changed_values.parquet"),
+        target_path.with_name("survey_changed_values.parquet"),
         single_row_group=True,
     )
     logger.info(f"Saved ZSTD timeseries parquet + missingness/sentinel/anomaly logs: {target_path}")

@@ -26,6 +26,8 @@ eavs_row_id,numbers_are_on,columns
 2006|MN|2709100000|MARTIN COUNTY|1,2006|MN|2708500000|MCLEOD COUNTY|1,turnout_*
 2008|AL|0111500000|ST. CLAIR COUNTY|1,2008|AL|0111700000|SHELBY COUNTY|1,precinct_*;pollplace_*
 2008|AL|0111700000|SHELBY COUNTY|1,2008|AL|0111500000|ST. CLAIR COUNTY|1,precinct_*;pollplace_*
+2008|AL|0111700000|SHELBY COUNTY|1,2008|AL|0111500000|ST. CLAIR COUNTY|1,bmd_*;scanner_*
+2008|AL|0111500000|ST. CLAIR COUNTY|1,2008|AL|0111700000|SHELBY COUNTY|1,bmd_*;scanner_*
 2008|CT|0900370550|SOUTHINGTON TOWN|1,2008|CT|0900969640|SOUTHBURY TOWN|1,pollplace_*;pworker_*
 2008|CT|0900371390|SOUTH WINDSOR TOWN|1,2008|CT|0900370550|SOUTHINGTON TOWN|1,pollplace_*;pworker_*
 2008|CT|0900387000|WINDSOR TOWN|1,2008|CT|0900387070|WINDSOR LOCKS TOWN|1,mail_*;pworker_*
@@ -193,8 +195,14 @@ eavs_row_id,numbers_are_on,columns
 2008|SC|4506500000|MCCORMICK COUNTY|1,2008|SC|4506900000|MARLBORO COUNTY|1,precinct_*;pollplace_*
 2008|SC|4506700000|MARION COUNTY|1,2008|SC|4506500000|MCCORMICK COUNTY|1,precinct_*;pollplace_*
 2008|SC|4506900000|MARLBORO COUNTY|1,2008|SC|4506700000|MARION COUNTY|1,precinct_*;pollplace_*
+2010|AL|0111700000|SHELBY COUNTY|1,2010|AL|0111500000|ST. CLAIR COUNTY|1,bmd_*
+2010|AL|0111500000|ST. CLAIR COUNTY|1,2010|AL|0111700000|SHELBY COUNTY|1,bmd_*
 2010|CO|0809900000|PROWERS COUNTY|1,2010|CO|0810100000|PUEBLO COUNTY|1,regdup_*
 2010|CO|0810100000|PUEBLO COUNTY|1,2010|CO|0809900000|PROWERS COUNTY|1,regdup_*
+2010|CO|0804100000|EL PASO COUNTY|1,2010|CO|0803900000|ELBERT COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2010|CO|0803900000|ELBERT COUNTY|1,2010|CO|0804100000|EL PASO COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2010|CO|0806700000|LA PLATA COUNTY|1,2010|CO|0806500000|LAKE COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2010|CO|0806500000|LAKE COUNTY|1,2010|CO|0806700000|LA PLATA COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2010|CT|0900123890|EASTON TOWN|1,2010|CT|0901521860|EASTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
 2010|CT|0900322070|EAST GRANBY TOWN|1,2010|CT|0900722280|EAST HADDAM TOWN|1,precinct_*;pollplace_*;pworker_*
 2010|CT|0900322630|EAST HARTFORD TOWN|1,2010|CT|0900922910|EAST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
@@ -401,8 +409,8 @@ eavs_row_id,numbers_are_on,columns
 2010|KY|2115700000|MARSHALL COUNTY|1,2010|KY|2114500000|MCCRACKEN COUNTY|1,mail_rej_tot
 2010|KY|2115900000|MARTIN COUNTY|1,2010|KY|2114700000|MCCREARY COUNTY|1,mail_rej_tot
 2010|KY|2116100000|MASON COUNTY|1,2010|KY|2114900000|MCLEAN COUNTY|1,mail_rej_tot
-2010|LA|2205100000|JEFFERSON PARISH|1,2010|LA|2205300000|JEFFERSON DAVIS PARISH|1,drenovvpat_*
-2010|LA|2205300000|JEFFERSON DAVIS PARISH|1,2010|LA|2205100000|JEFFERSON PARISH|1,drenovvpat_*
+2010|LA|2205100000|JEFFERSON PARISH|1,2010|LA|2205300000|JEFFERSON DAVIS PARISH|1,drenovvpat_*;scanner_*
+2010|LA|2205300000|JEFFERSON DAVIS PARISH|1,2010|LA|2205100000|JEFFERSON PARISH|1,drenovvpat_*;scanner_*
 2010|MD|2403700000|ST. MARYS COUNTY|1,2010|MD|2403900000|SOMERSET COUNTY|1,precinct_*;pollplace_*;!precinct_tot
 2010|MD|2403900000|SOMERSET COUNTY|1,2010|MD|2403700000|ST. MARYS COUNTY|1,precinct_*;pollplace_*;!precinct_tot
 2010|MD|2403700000|ST. MARYS COUNTY|1,2010|MD|2403900000|SOMERSET COUNTY|1,turnout_ev
@@ -453,6 +461,9 @@ eavs_row_id,numbers_are_on,columns
 2010|SC|4506500000|MCCORMICK COUNTY|1,2010|SC|4506700000|MARION COUNTY|1,precinct_*;pollplace_*
 2010|SC|4506700000|MARION COUNTY|1,2010|SC|4506900000|MARLBORO COUNTY|1,precinct_*;pollplace_*
 2010|SC|4506900000|MARLBORO COUNTY|1,2010|SC|4506500000|MCCORMICK COUNTY|1,precinct_*;pollplace_*
+2010|SD|4608700000|MCCOOK COUNTY|1,2010|SD|4609100000|MARSHALL COUNTY|1,bmd_*
+2010|SD|4608900000|MCPHERSON COUNTY|1,2010|SD|4608700000|MCCOOK COUNTY|1,bmd_*
+2010|SD|4609100000|MARSHALL COUNTY|1,2010|SD|4608900000|MCPHERSON COUNTY|1,bmd_*
 2010|TX|4827700000|LAMAR COUNTY|1,2010|TX|4828300000|LA SALLE COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2010|TX|4827900000|LAMB COUNTY|1,2010|TX|4827700000|LAMAR COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2010|TX|4828100000|LAMPASAS COUNTY|1,2010|TX|4827900000|LAMB COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
@@ -711,6 +722,8 @@ eavs_row_id,numbers_are_on,columns
 2010|TX|4850300000|YOUNG COUNTY|1,2010|TX|4849900000|WOOD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1;drenovvpat_ed;scanner_ev;scanner_ed;scanner_mail;bmd_ed;bmd_ev
 2010|TX|4850500000|ZAPATA COUNTY|1,2010|TX|4850100000|YOAKUM COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1;drenovvpat_ed;scanner_ev;scanner_ed;scanner_mail;bmd_ed;bmd_ev
 2010|TX|4850700000|ZAVALA COUNTY|1,2010|TX|4850300000|YOUNG COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1;drenovvpat_ed;scanner_ev;scanner_ed;scanner_mail;bmd_ed;bmd_ev
+2012|AL|0111700000|SHELBY COUNTY|1,2012|AL|0111500000|ST. CLAIR COUNTY|1,scanner_*
+2012|AL|0111500000|ST. CLAIR COUNTY|1,2012|AL|0111700000|SHELBY COUNTY|1,scanner_*
 2012|AR|0512500000|SALINE COUNTY|1,2012|AR|0512300000|ST. FRANCIS COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|AR|0512700000|SCOTT COUNTY|1,2012|AR|0512500000|SALINE COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|AR|0512900000|SEARCY COUNTY|1,2012|AR|0512700000|SCOTT COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
@@ -718,6 +731,10 @@ eavs_row_id,numbers_are_on,columns
 2012|AR|0513300000|SEVIER COUNTY|1,2012|AR|0513100000|SEBASTIAN COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|AR|0513500000|SHARP COUNTY|1,2012|AR|0513300000|SEVIER COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|AR|0512300000|ST. FRANCIS COUNTY|1,2012|AR|0513500000|SHARP COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|CO|0804100000|EL PASO COUNTY|1,2012|CO|0803900000|ELBERT COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|CO|0803900000|ELBERT COUNTY|1,2012|CO|0804100000|EL PASO COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|CO|0806700000|LA PLATA COUNTY|1,2012|CO|0806500000|LAKE COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|CO|0806500000|LAKE COUNTY|1,2012|CO|0806700000|LA PLATA COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|CT|0900123890|EASTON TOWN|1,2012|CT|0901521860|EASTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
 2012|CT|0900322070|EAST GRANBY TOWN|1,2012|CT|0900722280|EAST HADDAM TOWN|1,precinct_*;pollplace_*;pworker_*
 2012|CT|0900322630|EAST HARTFORD TOWN|1,2012|CT|0900922910|EAST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
@@ -936,6 +953,10 @@ eavs_row_id,numbers_are_on,columns
 2012|GA|1319700000|MARION COUNTY|1,2012|GA|1319300000|MACON COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|GA|1318900000|MCDUFFIE COUNTY|1,2012|GA|1319500000|MADISON COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|GA|1319100000|MCINTOSH COUNTY|1,2012|GA|1319700000|MARION COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|IN|1814300000|SCOTT COUNTY|1,2012|IN|1814100000|ST. JOSEPH COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|IN|1814500000|SHELBY COUNTY|1,2012|IN|1814300000|SCOTT COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|IN|1814700000|SPENCER COUNTY|1,2012|IN|1814500000|SHELBY COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|IN|1814100000|ST. JOSEPH COUNTY|1,2012|IN|1814700000|SPENCER COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|KS|2011500000|MARION COUNTY|1,2012|KS|2011300000|MCPHERSON COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|KS|2011700000|MARSHALL COUNTY|1,2012|KS|2011500000|MARION COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|KS|2011300000|MCPHERSON COUNTY|1,2012|KS|2011700000|MARSHALL COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
@@ -2347,6 +2368,9 @@ eavs_row_id,numbers_are_on,columns
 2012|SC|4506500000|MCCORMICK COUNTY|1,2012|SC|4506700000|MARION COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
 2012|SC|4506700000|MARION COUNTY|1,2012|SC|4506900000|MARLBORO COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
 2012|SC|4506900000|MARLBORO COUNTY|1,2012|SC|4506500000|MCCORMICK COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*
+2012|SD|4609100000|MARSHALL COUNTY|1,2012|SD|4608700000|MCCOOK COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|SD|4608700000|MCCOOK COUNTY|1,2012|SD|4608900000|MCPHERSON COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2012|SD|4608900000|MCPHERSON COUNTY|1,2012|SD|4609100000|MARSHALL COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|TN|4711100000|MACON COUNTY|1,2012|TN|4710700000|MCMINN COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|TN|4711300000|MADISON COUNTY|1,2012|TN|4710900000|MCNAIRY COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2012|TN|4711500000|MARION COUNTY|1,2012|TN|4711100000|MACON COUNTY|1,drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
@@ -3019,11 +3043,11 @@ eavs_row_id,numbers_are_on,columns
 2014|CT|0901123400|EAST LYME TOWN|1,2014|CT|0900324800|EAST WINDSOR TOWN|1,precinct_*;pollplace_*;pworker_*
 2014|CT|0901152350|NEW LONDON TOWN|1,2014|CT|0900552630|NEW MILFORD TOWN|1,precinct_*;pollplace_*;pworker_*
 2014|CT|0901521860|EASTFORD TOWN|1,2014|CT|0900322070|EAST GRANBY TOWN|1,precinct_*;pollplace_*;pworker_*
-2014|GA|1318900000|MCDUFFIE COUNTY|1,2014|GA|1319500000|MADISON COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
-2014|GA|1319100000|MCINTOSH COUNTY|1,2014|GA|1319700000|MARION COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
-2014|GA|1319300000|MACON COUNTY|1,2014|GA|1318900000|MCDUFFIE COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
-2014|GA|1319500000|MADISON COUNTY|1,2014|GA|1319100000|MCINTOSH COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
-2014|GA|1319700000|MARION COUNTY|1,2014|GA|1319300000|MACON COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*
+2014|GA|1318900000|MCDUFFIE COUNTY|1,2014|GA|1319500000|MADISON COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*;drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2014|GA|1319100000|MCINTOSH COUNTY|1,2014|GA|1319700000|MARION COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*;drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2014|GA|1319300000|MACON COUNTY|1,2014|GA|1318900000|MCDUFFIE COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*;drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2014|GA|1319500000|MADISON COUNTY|1,2014|GA|1319100000|MCINTOSH COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*;drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
+2014|GA|1319700000|MARION COUNTY|1,2014|GA|1319300000|MACON COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*;turnout_*;drenovvpat_*;drevvpat_*;bmd_*;scanner_*;handcount_*;lever_*;punchcard_*
 2014|KS|2015900000|RICE COUNTY|1,2014|KS|2016100000|RILEY COUNTY|1,pollplace_*
 2014|KS|2016100000|RILEY COUNTY|1,2014|KS|2015900000|RICE COUNTY|1,pollplace_*
 2014|KY|2114500000|MCCRACKEN COUNTY|1,2014|KY|2115100000|MADISON COUNTY|1,uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;!rej_*
@@ -3045,6 +3069,11 @@ eavs_row_id,numbers_are_on,columns
 2014|MI|2615100000|SANILAC COUNTY|1,2014|MI|2615500000|SHIAWASSEE COUNTY|1,turnout_uocava;turnout_mail
 2014|MI|2615300000|SCHOOLCRAFT COUNTY|1,2014|MI|2614700000|ST. CLAIR COUNTY|1,turnout_uocava;turnout_mail
 2014|MI|2615500000|SHIAWASSEE COUNTY|1,2014|MI|2614900000|ST. JOSEPH COUNTY|1,turnout_uocava;turnout_mail
+2014|MI|2615100000|SANILAC COUNTY|1,2014|MI|2614700000|ST. CLAIR COUNTY|1,scanner_*
+2014|MI|2615300000|SCHOOLCRAFT COUNTY|1,2014|MI|2614900000|ST. JOSEPH COUNTY|1,scanner_*
+2014|MI|2615500000|SHIAWASSEE COUNTY|1,2014|MI|2615100000|SANILAC COUNTY|1,scanner_*
+2014|MI|2614700000|ST. CLAIR COUNTY|1,2014|MI|2615300000|SCHOOLCRAFT COUNTY|1,scanner_*
+2014|MI|2614900000|ST. JOSEPH COUNTY|1,2014|MI|2615500000|SHIAWASSEE COUNTY|1,scanner_*
 2014|OK|4008700000|MCCLAIN COUNTY|1,2014|OK|4009300000|MAJOR COUNTY|1,precinct_*;pollplace_*;pworker_*
 2014|OK|4008900000|MCCURTAIN COUNTY|1,2014|OK|4009500000|MARSHALL COUNTY|1,precinct_*;pollplace_*;pworker_*
 2014|OK|4009100000|MCINTOSH COUNTY|1,2014|OK|4009700000|MAYES COUNTY|1,precinct_*;pollplace_*;pworker_*
@@ -3428,6 +3457,13 @@ eavs_row_id,numbers_are_on,columns
 2018|NY|3609700000|SCHUYLER COUNTY|1,2018|NY|3609500000|SCHOHARIE COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
 2018|NY|3609900000|SENECA COUNTY|1,2018|NY|3609700000|SCHUYLER COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
 2018|NY|3608900000|ST. LAWRENCE COUNTY|1,2018|NY|3609900000|SENECA COUNTY|1,turnout_uocava;turnout_mail;turnout_prov
+2018|SD|4608700000|MCCOOK COUNTY|1,2018|SD|4609100000|MARSHALL COUNTY|1,reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*;mail_*;turnout_*
+2018|SD|4608900000|MCPHERSON COUNTY|1,2018|SD|4608700000|MCCOOK COUNTY|1,reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*;mail_*
+2018|SD|4609100000|MARSHALL COUNTY|1,2018|SD|4608900000|MCPHERSON COUNTY|1,reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*;mail_*
+2018|SD|4608700000|MCCOOK COUNTY|1,2018|SD|4608900000|MCPHERSON COUNTY|1,regist_*
+2018|SD|4608900000|MCPHERSON COUNTY|1,,regist_*
+2018|SD|4609100000|MARSHALL COUNTY|1,,turnout_*
+,2018|SD|4608700000|MCCOOK COUNTY|1,regist_*;turnout_*
 2020|CO|0803900000|ELBERT COUNTY|1,2020|CO|0804100000|EL PASO COUNTY|1,pworker_*
 2020|CO|0804100000|EL PASO COUNTY|1,2020|CO|0803900000|ELBERT COUNTY|1,pworker_*
 2020|CO|0806500000|LAKE COUNTY|1,2020|CO|0806700000|LA PLATA COUNTY|1,pworker_*

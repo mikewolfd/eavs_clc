@@ -2,7 +2,8 @@
 
 The federal 2004-2024 file was made by joining tables on their row order. In some states and years
 one table sorted the places another way ("WEST HAVEN" before or after "WESTBROOK", "ST. ALBANS" as
-"ST." or "SAINT"), so a run of places holds each other's numbers. The numbers are right and their
+"ST." or "SAINT"), so a run of places holds each other's numbers. In 2012 the voting machines were a
+list by name next to places listed by code, in at least 23 states. The numbers are right and their
 rows are wrong. `assets/moved_rows.csv` lists each place, the row that holds its numbers, and the
 columns that slipped; one with a `!` in front stayed on its own row. An empty `numbers_are_on` means
 that the file lost the place's number: a column that slid down a list drops the numbers at its end.

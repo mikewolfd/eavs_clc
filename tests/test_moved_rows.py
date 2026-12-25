@@ -53,6 +53,16 @@ def test_a_place_whose_number_the_file_lost_becomes_empty():
     assert out["regist_tot"].tolist()[1:4] == [20, 30, 40]
 
 
+def test_a_number_that_belongs_to_nobody_is_dropped():
+    # A stray number slid the list up by one: 10 is nobody's, and town 3's number is lost.
+    lines = [(A, B, "regist_tot"), (B, C, "regist_tot"), (C, "", "regist_tot")]
+    with pytest.raises(ValueError, match="twice or lose"):
+        move_rows(survey(), moved(*lines))
+    out = move_rows(survey(), moved(*lines, ("", A, "regist_tot")))
+    assert out["regist_tot"].tolist()[:2] == [20, 30]
+    assert out["regist_tot"].isna().tolist()[:3] == [False, False, True]
+
+
 @pytest.mark.parametrize(
     ("lines", "message"),
     [

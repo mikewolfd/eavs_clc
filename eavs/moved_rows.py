@@ -6,6 +6,7 @@ one table sorted the places another way ("WEST HAVEN" before or after "WESTBROOK
 rows are wrong. `assets/moved_rows.csv` lists each place, the row that holds its numbers, and the
 columns that slipped; one with a `!` in front stayed on its own row. An empty `numbers_are_on` means
 that the file lost the place's number: a column that slid down a list drops the numbers at its end.
+An empty `eavs_row_id` means that the number on that row can't be given to a place, so it is dropped.
 """
 
 from __future__ import annotations
@@ -31,12 +32,14 @@ def move_rows(df: pd.DataFrame, moved: pd.DataFrame) -> pd.DataFrame:
     cleaned alone. Any other line that names an unknown row or column stops the build, and so does
     one that would use a number twice or lose one. A place whose number the file lost becomes empty,
     and the row that then holds nobody's number may only have a 0, nothing, or a repeat of a used
-    number.
+    number, unless a line without a place says to drop it.
     """
     position = pd.Series(np.arange(len(df)), index=df["eavs_row_id"])
     state_year = slice(0, len("2004|AL"))
-    moved = moved[moved["eavs_row_id"].str[state_year].isin(df["eavs_row_id"].str[state_year])]
-    place_known = moved["eavs_row_id"].isin(position.index)
+    either_row = moved["eavs_row_id"].where(moved["eavs_row_id"] != "", moved["numbers_are_on"])
+    moved = moved[either_row.str[state_year].isin(df["eavs_row_id"].str[state_year])]
+    nobody = moved["eavs_row_id"] == ""
+    place_known = moved["eavs_row_id"].isin(position.index) | nobody
     source_known = moved["numbers_are_on"].isin(position.index)
     lost = moved["numbers_are_on"] == ""
     if (unknown := ~place_known | ~(source_known | lost)).any():
@@ -44,8 +47,9 @@ def move_rows(df: pd.DataFrame, moved: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"moved_rows names a row that the survey lacks: {line.to_dict()}")
 
     row_of: dict[str, dict[int, int | None]] = {}
+    dropped: dict[str, set[int]] = {}
     for line in moved.itertuples():
-        place = position[line.eavs_row_id]
+        place = position[line.eavs_row_id] if line.eavs_row_id else None
         source = position[line.numbers_are_on] if line.numbers_are_on else None
         patterns = line.columns.split(";")
         stay = [pattern[1:] for pattern in patterns if pattern.startswith("!")]
@@ -57,6 +61,9 @@ def move_rows(df: pd.DataFrame, moved: pd.DataFrame) -> pd.DataFrame:
             for column in columns:
                 if any(fnmatchcase(column, name) for name in stay):
                     continue
+                if place is None:
+                    dropped.setdefault(column, set()).add(source)
+                    continue
                 if place in row_of.setdefault(column, {}):
                     raise ValueError(f"moved_rows lists {line.eavs_row_id} twice for {column}")
                 row_of[column][place] = source
@@ -67,7 +74,7 @@ def move_rows(df: pd.DataFrame, moved: pd.DataFrame) -> pd.DataFrame:
         numbers = {0, *df[column].iloc[used].dropna()}
         wrong = {row for row in used if row not in rows or used.count(row) > 1} | {
             row
-            for row in set(rows) - set(used)
+            for row in set(rows) - set(used) - dropped.get(column, set())
             if pd.notna(value := df[column].iloc[row]) and value not in numbers
         }
         if wrong:

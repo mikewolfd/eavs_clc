@@ -149,6 +149,26 @@ eavs_row_id,numbers_are_on,columns
 2008|NC|3711700000|MARTIN COUNTY|1,2008|NC|3711500000|MADISON COUNTY|1,regist_tot
 2008|NE|3111700000|MCPHERSON COUNTY|1,2008|NE|3111900000|MADISON COUNTY|1,regist_*
 2008|NE|3111900000|MADISON COUNTY|1,2008|NE|3111700000|MCPHERSON COUNTY|1,regist_*
+2008|NH|3301145150|MANCHESTER 10|1,2008|NH|3301145142|MANCHESTER 02|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145151|MANCHESTER 11|1,2008|NH|3301145143|MANCHESTER 03|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145152|MANCHESTER 12|1,2008|NH|3301145144|MANCHESTER 04|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145142|MANCHESTER 02|1,2008|NH|3301145145|MANCHESTER 05|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145143|MANCHESTER 03|1,2008|NH|3301145146|MANCHESTER 06|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145144|MANCHESTER 04|1,2008|NH|3301145147|MANCHESTER 07|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145145|MANCHESTER 05|1,2008|NH|3301145148|MANCHESTER 08|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145146|MANCHESTER 06|1,2008|NH|3301145149|MANCHESTER 09|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145147|MANCHESTER 07|1,2008|NH|3301145150|MANCHESTER 10|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145148|MANCHESTER 08|1,2008|NH|3301145151|MANCHESTER 11|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301145149|MANCHESTER 09|1,2008|NH|3301145152|MANCHESTER 12|1,regist_tot;regist_actv;sdr_tot;mail_rej_tot;mail_rej_novotersign
+2008|NH|3301314210|CONCORD 10|1,2008|NH|3301314202|CONCORD 02|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314202|CONCORD 02|1,2008|NH|3301314203|CONCORD 03|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314203|CONCORD 03|1,2008|NH|3301314204|CONCORD 04|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314204|CONCORD 04|1,2008|NH|3301314205|CONCORD 05|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314205|CONCORD 05|1,2008|NH|3301314206|CONCORD 06|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314206|CONCORD 06|1,2008|NH|3301314207|CONCORD 07|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314207|CONCORD 07|1,2008|NH|3301314208|CONCORD 08|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314208|CONCORD 08|1,2008|NH|3301314209|CONCORD 09|1,regist_tot;regist_actv;sdr_tot
+2008|NH|3301314209|CONCORD 09|1,2008|NH|3301314210|CONCORD 10|1,regist_tot;regist_actv;sdr_tot
 2008|SC|4506500000|MCCORMICK COUNTY|1,2008|SC|4506900000|MARLBORO COUNTY|1,precinct_*;pollplace_*
 2008|SC|4506700000|MARION COUNTY|1,2008|SC|4506500000|MCCORMICK COUNTY|1,precinct_*;pollplace_*
 2008|SC|4506900000|MARLBORO COUNTY|1,2008|SC|4506700000|MARION COUNTY|1,precinct_*;pollplace_*
@@ -193,6 +213,26 @@ eavs_row_id,numbers_are_on,columns
 2010|MO|2951000000|ST. LOUIS CITY|1,2010|MO|2918900000|ST. LOUIS COUNTY|1,regist_*
 2010|NH|3301533060|HAMPTON 00|1,2010|NH|3301533460|HAMPTON FALLS 00|1,regist_*
 2010|NH|3301533460|HAMPTON FALLS 00|1,2010|NH|3301533060|HAMPTON 00|1,regist_*
+2010|NH|3301145150|MANCHESTER 10|1,2010|NH|3301145142|MANCHESTER 02|1,turnout_tot;turnout_ed
+2010|NH|3301145151|MANCHESTER 11|1,2010|NH|3301145143|MANCHESTER 03|1,turnout_tot;turnout_ed
+2010|NH|3301145152|MANCHESTER 12|1,2010|NH|3301145144|MANCHESTER 04|1,turnout_tot;turnout_ed
+2010|NH|3301145142|MANCHESTER 02|1,2010|NH|3301145145|MANCHESTER 05|1,turnout_tot;turnout_ed
+2010|NH|3301145143|MANCHESTER 03|1,2010|NH|3301145146|MANCHESTER 06|1,turnout_tot;turnout_ed
+2010|NH|3301145144|MANCHESTER 04|1,2010|NH|3301145147|MANCHESTER 07|1,turnout_tot;turnout_ed
+2010|NH|3301145145|MANCHESTER 05|1,2010|NH|3301145148|MANCHESTER 08|1,turnout_tot;turnout_ed
+2010|NH|3301145146|MANCHESTER 06|1,2010|NH|3301145149|MANCHESTER 09|1,turnout_tot;turnout_ed
+2010|NH|3301145147|MANCHESTER 07|1,2010|NH|3301145150|MANCHESTER 10|1,turnout_tot;turnout_ed
+2010|NH|3301145148|MANCHESTER 08|1,2010|NH|3301145151|MANCHESTER 11|1,turnout_tot;turnout_ed
+2010|NH|3301145149|MANCHESTER 09|1,2010|NH|3301145152|MANCHESTER 12|1,turnout_tot;turnout_ed
+2010|NH|3301314210|CONCORD 10|1,2010|NH|3301314202|CONCORD 02|1,turnout_tot;turnout_ed
+2010|NH|3301314202|CONCORD 02|1,2010|NH|3301314203|CONCORD 03|1,turnout_tot;turnout_ed
+2010|NH|3301314203|CONCORD 03|1,2010|NH|3301314204|CONCORD 04|1,turnout_tot;turnout_ed
+2010|NH|3301314204|CONCORD 04|1,2010|NH|3301314205|CONCORD 05|1,turnout_tot;turnout_ed
+2010|NH|3301314205|CONCORD 05|1,2010|NH|3301314206|CONCORD 06|1,turnout_tot;turnout_ed
+2010|NH|3301314206|CONCORD 06|1,2010|NH|3301314207|CONCORD 07|1,turnout_tot;turnout_ed
+2010|NH|3301314207|CONCORD 07|1,2010|NH|3301314208|CONCORD 08|1,turnout_tot;turnout_ed
+2010|NH|3301314208|CONCORD 08|1,2010|NH|3301314209|CONCORD 09|1,turnout_tot;turnout_ed
+2010|NH|3301314209|CONCORD 09|1,2010|NH|3301314210|CONCORD 10|1,turnout_tot;turnout_ed
 2010|SC|4506500000|MCCORMICK COUNTY|1,2010|SC|4506700000|MARION COUNTY|1,precinct_*;pollplace_*
 2010|SC|4506700000|MARION COUNTY|1,2010|SC|4506900000|MARLBORO COUNTY|1,precinct_*;pollplace_*
 2010|SC|4506900000|MARLBORO COUNTY|1,2010|SC|4506500000|MCCORMICK COUNTY|1,precinct_*;pollplace_*
@@ -200,6 +240,260 @@ eavs_row_id,numbers_are_on,columns
 2010|TX|4827900000|LAMB COUNTY|1,2010|TX|4827700000|LAMAR COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2010|TX|4828100000|LAMPASAS COUNTY|1,2010|TX|4827900000|LAMB COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
 2010|TX|4828300000|LA SALLE COUNTY|1,2010|TX|4828100000|LAMPASAS COUNTY|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*
+2010|TX|4800100000|ANDERSON COUNTY|1,,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4800300000|ANDREWS COUNTY|1,,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4800500000|ANGELINA COUNTY|1,2010|TX|4800100000|ANDERSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4800700000|ARANSAS COUNTY|1,2010|TX|4800300000|ANDREWS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4800900000|ARCHER COUNTY|1,2010|TX|4800500000|ANGELINA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4801100000|ARMSTRONG COUNTY|1,2010|TX|4800700000|ARANSAS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4801300000|ATASCOSA COUNTY|1,2010|TX|4800900000|ARCHER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4801500000|AUSTIN COUNTY|1,2010|TX|4801100000|ARMSTRONG COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4801700000|BAILEY COUNTY|1,2010|TX|4801300000|ATASCOSA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4801900000|BANDERA COUNTY|1,2010|TX|4801500000|AUSTIN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4802100000|BASTROP COUNTY|1,2010|TX|4801700000|BAILEY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4802300000|BAYLOR COUNTY|1,2010|TX|4801900000|BANDERA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4802500000|BEE COUNTY|1,2010|TX|4802100000|BASTROP COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4802700000|BELL COUNTY|1,2010|TX|4802300000|BAYLOR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4802900000|BEXAR COUNTY|1,2010|TX|4802500000|BEE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4803100000|BLANCO COUNTY|1,2010|TX|4802700000|BELL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4803300000|BORDEN COUNTY|1,2010|TX|4802900000|BEXAR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4803500000|BOSQUE COUNTY|1,2010|TX|4803100000|BLANCO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4803700000|BOWIE COUNTY|1,2010|TX|4803300000|BORDEN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4803900000|BRAZORIA COUNTY|1,2010|TX|4803500000|BOSQUE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4804100000|BRAZOS COUNTY|1,2010|TX|4803700000|BOWIE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4804300000|BREWSTER COUNTY|1,2010|TX|4803900000|BRAZORIA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4804500000|BRISCOE COUNTY|1,2010|TX|4804100000|BRAZOS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4804700000|BROOKS COUNTY|1,2010|TX|4804300000|BREWSTER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4804900000|BROWN COUNTY|1,2010|TX|4804500000|BRISCOE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4805100000|BURLESON COUNTY|1,2010|TX|4804700000|BROOKS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4805300000|BURNET COUNTY|1,2010|TX|4804900000|BROWN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4805500000|CALDWELL COUNTY|1,2010|TX|4805100000|BURLESON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4805700000|CALHOUN COUNTY|1,2010|TX|4805300000|BURNET COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4805900000|CALLAHAN COUNTY|1,2010|TX|4805500000|CALDWELL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4806100000|CAMERON COUNTY|1,2010|TX|4805700000|CALHOUN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4806300000|CAMP COUNTY|1,2010|TX|4805900000|CALLAHAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4806500000|CARSON COUNTY|1,2010|TX|4806100000|CAMERON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4806700000|CASS COUNTY|1,2010|TX|4806300000|CAMP COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4806900000|CASTRO COUNTY|1,2010|TX|4806500000|CARSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4807100000|CHAMBERS COUNTY|1,2010|TX|4806700000|CASS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4807300000|CHEROKEE COUNTY|1,2010|TX|4806900000|CASTRO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4807500000|CHILDRESS COUNTY|1,2010|TX|4807100000|CHAMBERS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4807700000|CLAY COUNTY|1,2010|TX|4807300000|CHEROKEE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4807900000|COCHRAN COUNTY|1,2010|TX|4807500000|CHILDRESS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4808100000|COKE COUNTY|1,2010|TX|4807700000|CLAY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4808300000|COLEMAN COUNTY|1,2010|TX|4807900000|COCHRAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4808500000|COLLIN COUNTY|1,2010|TX|4808100000|COKE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4808700000|COLLINGSWORTH COUNTY|1,2010|TX|4808300000|COLEMAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4808900000|COLORADO COUNTY|1,2010|TX|4808500000|COLLIN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4809100000|COMAL COUNTY|1,2010|TX|4808700000|COLLINGSWORTH COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4809300000|COMANCHE COUNTY|1,2010|TX|4808900000|COLORADO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4809500000|CONCHO COUNTY|1,2010|TX|4809100000|COMAL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4809700000|COOKE COUNTY|1,2010|TX|4809300000|COMANCHE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4809900000|CORYELL COUNTY|1,2010|TX|4809500000|CONCHO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4810100000|COTTLE COUNTY|1,2010|TX|4809700000|COOKE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4810300000|CRANE COUNTY|1,2010|TX|4809900000|CORYELL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4810500000|CROCKETT COUNTY|1,2010|TX|4810100000|COTTLE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4810700000|CROSBY COUNTY|1,2010|TX|4810300000|CRANE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4810900000|CULBERSON COUNTY|1,2010|TX|4810500000|CROCKETT COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4811100000|DALLAM COUNTY|1,2010|TX|4810700000|CROSBY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4811300000|DALLAS COUNTY|1,2010|TX|4810900000|CULBERSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4811500000|DAWSON COUNTY|1,2010|TX|4811100000|DALLAM COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4811700000|DEAF SMITH COUNTY|1,2010|TX|4811300000|DALLAS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4811900000|DELTA COUNTY|1,2010|TX|4811500000|DAWSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4812100000|DENTON COUNTY|1,2010|TX|4811700000|DEAF SMITH COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4812300000|DEWITT COUNTY|1,2010|TX|4811900000|DELTA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4812500000|DICKENS COUNTY|1,2010|TX|4812100000|DENTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4812700000|DIMMIT COUNTY|1,2010|TX|4812300000|DEWITT COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4812900000|DONLEY COUNTY|1,2010|TX|4812500000|DICKENS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4813100000|DUVAL COUNTY|1,2010|TX|4812700000|DIMMIT COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4813300000|EASTLAND COUNTY|1,2010|TX|4812900000|DONLEY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4813500000|ECTOR COUNTY|1,2010|TX|4813100000|DUVAL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4813700000|EDWARDS COUNTY|1,2010|TX|4813300000|EASTLAND COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4814100000|EL PASO COUNTY|1,2010|TX|4813500000|ECTOR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4813900000|ELLIS COUNTY|1,2010|TX|4813700000|EDWARDS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4814300000|ERATH COUNTY|1,2010|TX|4814100000|EL PASO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4814500000|FALLS COUNTY|1,2010|TX|4813900000|ELLIS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4814700000|FANNIN COUNTY|1,2010|TX|4814300000|ERATH COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4814900000|FAYETTE COUNTY|1,2010|TX|4814500000|FALLS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4815100000|FISHER COUNTY|1,2010|TX|4814700000|FANNIN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4815300000|FLOYD COUNTY|1,2010|TX|4814900000|FAYETTE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4815500000|FOARD COUNTY|1,2010|TX|4815100000|FISHER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4815700000|FORT BEND COUNTY|1,2010|TX|4815300000|FLOYD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4815900000|FRANKLIN COUNTY|1,2010|TX|4815500000|FOARD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4816100000|FREESTONE COUNTY|1,2010|TX|4815700000|FORT BEND COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4816300000|FRIO COUNTY|1,2010|TX|4815900000|FRANKLIN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4816500000|GAINES COUNTY|1,2010|TX|4816100000|FREESTONE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4816700000|GALVESTON COUNTY|1,2010|TX|4816300000|FRIO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4816900000|GARZA COUNTY|1,2010|TX|4816500000|GAINES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4817100000|GILLESPIE COUNTY|1,2010|TX|4816700000|GALVESTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4817300000|GLASSCOCK COUNTY|1,2010|TX|4816900000|GARZA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4817500000|GOLIAD COUNTY|1,2010|TX|4817100000|GILLESPIE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4817700000|GONZALES COUNTY|1,2010|TX|4817300000|GLASSCOCK COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4817900000|GRAY COUNTY|1,2010|TX|4817500000|GOLIAD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4818100000|GRAYSON COUNTY|1,2010|TX|4817700000|GONZALES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4818300000|GREGG COUNTY|1,2010|TX|4817900000|GRAY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4818500000|GRIMES COUNTY|1,2010|TX|4818100000|GRAYSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4818700000|GUADALUPE COUNTY|1,2010|TX|4818300000|GREGG COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4818900000|HALE COUNTY|1,2010|TX|4818500000|GRIMES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4819100000|HALL COUNTY|1,2010|TX|4818700000|GUADALUPE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4819300000|HAMILTON COUNTY|1,2010|TX|4818900000|HALE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4819500000|HANSFORD COUNTY|1,2010|TX|4819100000|HALL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4819700000|HARDEMAN COUNTY|1,2010|TX|4819300000|HAMILTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4819900000|HARDIN COUNTY|1,2010|TX|4819500000|HANSFORD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4820100000|HARRIS COUNTY|1,2010|TX|4819700000|HARDEMAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4820300000|HARRISON COUNTY|1,2010|TX|4819900000|HARDIN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4820500000|HARTLEY COUNTY|1,2010|TX|4820100000|HARRIS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4820700000|HASKELL COUNTY|1,2010|TX|4820300000|HARRISON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4820900000|HAYS COUNTY|1,2010|TX|4820500000|HARTLEY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4821100000|HEMPHILL COUNTY|1,2010|TX|4820700000|HASKELL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4821300000|HENDERSON COUNTY|1,2010|TX|4820900000|HAYS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4821500000|HIDALGO COUNTY|1,2010|TX|4821100000|HEMPHILL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4821700000|HILL COUNTY|1,2010|TX|4821300000|HENDERSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4821900000|HOCKLEY COUNTY|1,2010|TX|4821500000|HIDALGO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4822100000|HOOD COUNTY|1,2010|TX|4821700000|HILL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4822300000|HOPKINS COUNTY|1,2010|TX|4821900000|HOCKLEY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4822500000|HOUSTON COUNTY|1,2010|TX|4822100000|HOOD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4822700000|HOWARD COUNTY|1,2010|TX|4822300000|HOPKINS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4822900000|HUDSPETH COUNTY|1,2010|TX|4822500000|HOUSTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4823100000|HUNT COUNTY|1,2010|TX|4822700000|HOWARD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4823300000|HUTCHINSON COUNTY|1,2010|TX|4822900000|HUDSPETH COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4823500000|IRION COUNTY|1,2010|TX|4823100000|HUNT COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4823700000|JACK COUNTY|1,2010|TX|4823300000|HUTCHINSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4823900000|JACKSON COUNTY|1,2010|TX|4823500000|IRION COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4824100000|JASPER COUNTY|1,2010|TX|4823700000|JACK COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4824300000|JEFF DAVIS COUNTY|1,2010|TX|4823900000|JACKSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4824500000|JEFFERSON COUNTY|1,2010|TX|4824100000|JASPER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4824700000|JIM HOGG COUNTY|1,2010|TX|4824300000|JEFF DAVIS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4824900000|JIM WELLS COUNTY|1,2010|TX|4824500000|JEFFERSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4825100000|JOHNSON COUNTY|1,2010|TX|4824700000|JIM HOGG COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4825300000|JONES COUNTY|1,2010|TX|4824900000|JIM WELLS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4825500000|KARNES COUNTY|1,2010|TX|4825100000|JOHNSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4825700000|KAUFMAN COUNTY|1,2010|TX|4825300000|JONES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4825900000|KENDALL COUNTY|1,2010|TX|4825500000|KARNES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4826100000|KENEDY COUNTY|1,2010|TX|4825700000|KAUFMAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4826300000|KENT COUNTY|1,2010|TX|4825900000|KENDALL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4826500000|KERR COUNTY|1,2010|TX|4826100000|KENEDY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4826700000|KIMBLE COUNTY|1,2010|TX|4826300000|KENT COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4826900000|KING COUNTY|1,2010|TX|4826500000|KERR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4827100000|KINNEY COUNTY|1,2010|TX|4826700000|KIMBLE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4827300000|KLEBERG COUNTY|1,2010|TX|4826900000|KING COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4827500000|KNOX COUNTY|1,2010|TX|4827100000|KINNEY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4828300000|LA SALLE COUNTY|1,2010|TX|4827300000|KLEBERG COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4827700000|LAMAR COUNTY|1,2010|TX|4827500000|KNOX COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4827900000|LAMB COUNTY|1,2010|TX|4828300000|LA SALLE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4828100000|LAMPASAS COUNTY|1,2010|TX|4827700000|LAMAR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4828500000|LAVACA COUNTY|1,2010|TX|4827900000|LAMB COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4828700000|LEE COUNTY|1,2010|TX|4828100000|LAMPASAS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4828900000|LEON COUNTY|1,2010|TX|4828500000|LAVACA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4829100000|LIBERTY COUNTY|1,2010|TX|4828700000|LEE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4829300000|LIMESTONE COUNTY|1,2010|TX|4828900000|LEON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4829500000|LIPSCOMB COUNTY|1,2010|TX|4829100000|LIBERTY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4829700000|LIVE OAK COUNTY|1,2010|TX|4829300000|LIMESTONE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4829900000|LLANO COUNTY|1,2010|TX|4829500000|LIPSCOMB COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4830100000|LOVING COUNTY|1,2010|TX|4829700000|LIVE OAK COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4830300000|LUBBOCK COUNTY|1,2010|TX|4829900000|LLANO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4830500000|LYNN COUNTY|1,2010|TX|4830100000|LOVING COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4831300000|MADISON COUNTY|1,2010|TX|4830300000|LUBBOCK COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4831500000|MARION COUNTY|1,2010|TX|4830500000|LYNN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4831700000|MARTIN COUNTY|1,2010|TX|4831300000|MADISON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4831900000|MASON COUNTY|1,2010|TX|4831500000|MARION COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4832100000|MATAGORDA COUNTY|1,2010|TX|4831700000|MARTIN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4832300000|MAVERICK COUNTY|1,2010|TX|4831900000|MASON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4830700000|MCCULLOCH COUNTY|1,2010|TX|4832100000|MATAGORDA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4830900000|MCLENNAN COUNTY|1,2010|TX|4832300000|MAVERICK COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4831100000|MCMULLEN COUNTY|1,2010|TX|4830700000|MCCULLOCH COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4832500000|MEDINA COUNTY|1,2010|TX|4830900000|MCLENNAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4832700000|MENARD COUNTY|1,2010|TX|4831100000|MCMULLEN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4832900000|MIDLAND COUNTY|1,2010|TX|4832500000|MEDINA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4833100000|MILAM COUNTY|1,2010|TX|4832700000|MENARD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4833300000|MILLS COUNTY|1,2010|TX|4832900000|MIDLAND COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4833500000|MITCHELL COUNTY|1,2010|TX|4833100000|MILAM COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4833700000|MONTAGUE COUNTY|1,2010|TX|4833300000|MILLS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4833900000|MONTGOMERY COUNTY|1,2010|TX|4833500000|MITCHELL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4834100000|MOORE COUNTY|1,2010|TX|4833700000|MONTAGUE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4834300000|MORRIS COUNTY|1,2010|TX|4833900000|MONTGOMERY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4834500000|MOTLEY COUNTY|1,2010|TX|4834100000|MOORE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4834700000|NACOGDOCHES COUNTY|1,2010|TX|4834300000|MORRIS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4834900000|NAVARRO COUNTY|1,2010|TX|4834500000|MOTLEY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4835100000|NEWTON COUNTY|1,2010|TX|4834700000|NACOGDOCHES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4835300000|NOLAN COUNTY|1,2010|TX|4834900000|NAVARRO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4835500000|NUECES COUNTY|1,2010|TX|4835100000|NEWTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4835700000|OCHILTREE COUNTY|1,2010|TX|4835300000|NOLAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4835900000|OLDHAM COUNTY|1,2010|TX|4835500000|NUECES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4836100000|ORANGE COUNTY|1,2010|TX|4835700000|OCHILTREE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4836300000|PALO PINTO COUNTY|1,2010|TX|4835900000|OLDHAM COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4836500000|PANOLA COUNTY|1,2010|TX|4836100000|ORANGE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4836700000|PARKER COUNTY|1,2010|TX|4836300000|PALO PINTO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4836900000|PARMER COUNTY|1,2010|TX|4836500000|PANOLA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4837100000|PECOS COUNTY|1,2010|TX|4836700000|PARKER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4837300000|POLK COUNTY|1,2010|TX|4836900000|PARMER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4837500000|POTTER COUNTY|1,2010|TX|4837100000|PECOS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4837700000|PRESIDIO COUNTY|1,2010|TX|4837300000|POLK COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4837900000|RAINS COUNTY|1,2010|TX|4837500000|POTTER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4838100000|RANDALL COUNTY|1,2010|TX|4837700000|PRESIDIO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4838300000|REAGAN COUNTY|1,2010|TX|4837900000|RAINS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4838500000|REAL COUNTY|1,2010|TX|4838100000|RANDALL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4838700000|RED RIVER COUNTY|1,2010|TX|4838300000|REAGAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4838900000|REEVES COUNTY|1,2010|TX|4838500000|REAL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4839100000|REFUGIO COUNTY|1,2010|TX|4838700000|RED RIVER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4839300000|ROBERTS COUNTY|1,2010|TX|4838900000|REEVES COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4839500000|ROBERTSON COUNTY|1,2010|TX|4839100000|REFUGIO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4839700000|ROCKWALL COUNTY|1,2010|TX|4839300000|ROBERTS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4839900000|RUNNELS COUNTY|1,2010|TX|4839500000|ROBERTSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4840100000|RUSK COUNTY|1,2010|TX|4839700000|ROCKWALL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4840300000|SABINE COUNTY|1,2010|TX|4839900000|RUNNELS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4840500000|SAN AUGUSTINE COUNTY|1,2010|TX|4840100000|RUSK COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4840700000|SAN JACINTO COUNTY|1,2010|TX|4840300000|SABINE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4840900000|SAN PATRICIO COUNTY|1,2010|TX|4840500000|SAN AUGUSTINE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4841100000|SAN SABA COUNTY|1,2010|TX|4840700000|SAN JACINTO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4841300000|SCHLEICHER COUNTY|1,2010|TX|4840900000|SAN PATRICIO COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4841500000|SCURRY COUNTY|1,2010|TX|4841100000|SAN SABA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4841700000|SHACKELFORD COUNTY|1,2010|TX|4841300000|SCHLEICHER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4841900000|SHELBY COUNTY|1,2010|TX|4841500000|SCURRY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4842100000|SHERMAN COUNTY|1,2010|TX|4841700000|SHACKELFORD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4842300000|SMITH COUNTY|1,2010|TX|4841900000|SHELBY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4842500000|SOMERVELL COUNTY|1,2010|TX|4842100000|SHERMAN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4842700000|STARR COUNTY|1,2010|TX|4842300000|SMITH COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4842900000|STEPHENS COUNTY|1,2010|TX|4842500000|SOMERVELL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4843100000|STERLING COUNTY|1,2010|TX|4842700000|STARR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4843300000|STONEWALL COUNTY|1,2010|TX|4842900000|STEPHENS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4843500000|SUTTON COUNTY|1,2010|TX|4843100000|STERLING COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4843700000|SWISHER COUNTY|1,2010|TX|4843300000|STONEWALL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4843900000|TARRANT COUNTY|1,2010|TX|4843500000|SUTTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4844100000|TAYLOR COUNTY|1,2010|TX|4843700000|SWISHER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4844300000|TERRELL COUNTY|1,2010|TX|4843900000|TARRANT COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4844500000|TERRY COUNTY|1,2010|TX|4844100000|TAYLOR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4844700000|THROCKMORTON COUNTY|1,2010|TX|4844300000|TERRELL COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4844900000|TITUS COUNTY|1,2010|TX|4844500000|TERRY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4845100000|TOM GREEN COUNTY|1,2010|TX|4844700000|THROCKMORTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4845300000|TRAVIS COUNTY|1,2010|TX|4844900000|TITUS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4845500000|TRINITY COUNTY|1,2010|TX|4845100000|TOM GREEN COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4845700000|TYLER COUNTY|1,2010|TX|4845300000|TRAVIS COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4845900000|UPSHUR COUNTY|1,2010|TX|4845500000|TRINITY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4846100000|UPTON COUNTY|1,2010|TX|4845700000|TYLER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4846300000|UVALDE COUNTY|1,2010|TX|4845900000|UPSHUR COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4846500000|VAL VERDE COUNTY|1,2010|TX|4846100000|UPTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4846700000|VAN ZANDT COUNTY|1,2010|TX|4846300000|UVALDE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4846900000|VICTORIA COUNTY|1,2010|TX|4846500000|VAL VERDE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4847100000|WALKER COUNTY|1,2010|TX|4846700000|VAN ZANDT COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4847300000|WALLER COUNTY|1,2010|TX|4846900000|VICTORIA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4847500000|WARD COUNTY|1,2010|TX|4847100000|WALKER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4847700000|WASHINGTON COUNTY|1,2010|TX|4847300000|WALLER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4847900000|WEBB COUNTY|1,2010|TX|4847500000|WARD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4848100000|WHARTON COUNTY|1,2010|TX|4847700000|WASHINGTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4848300000|WHEELER COUNTY|1,2010|TX|4847900000|WEBB COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4848500000|WICHITA COUNTY|1,2010|TX|4848100000|WHARTON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4848700000|WILBARGER COUNTY|1,2010|TX|4848300000|WHEELER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4848900000|WILLACY COUNTY|1,2010|TX|4848500000|WICHITA COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4849100000|WILLIAMSON COUNTY|1,2010|TX|4848700000|WILBARGER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4849300000|WILSON COUNTY|1,2010|TX|4848900000|WILLACY COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4849500000|WINKLER COUNTY|1,2010|TX|4849100000|WILLIAMSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4849700000|WISE COUNTY|1,2010|TX|4849300000|WILSON COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4849900000|WOOD COUNTY|1,2010|TX|4849500000|WINKLER COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4850100000|YOAKUM COUNTY|1,2010|TX|4849700000|WISE COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4850300000|YOUNG COUNTY|1,2010|TX|4849900000|WOOD COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4850500000|ZAPATA COUNTY|1,2010|TX|4850100000|YOAKUM COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
+2010|TX|4850700000|ZAVALA COUNTY|1,2010|TX|4850300000|YOUNG COUNTY|1,drenovvpat_use;drenovvpat_count1;bmd_use;bmd_count1;scanner_use;scanner_count1
 2012|CT|0900123890|EASTON TOWN|1,2012|CT|0901521860|EASTFORD TOWN|1,precinct_*;pollplace_*;pworker_*
 2012|CT|0900322070|EAST GRANBY TOWN|1,2012|CT|0900722280|EAST HADDAM TOWN|1,precinct_*;pollplace_*;pworker_*
 2012|CT|0900322630|EAST HARTFORD TOWN|1,2012|CT|0900922910|EAST HAVEN TOWN|1,precinct_*;pollplace_*;pworker_*
@@ -240,6 +534,28 @@ eavs_row_id,numbers_are_on,columns
 2012|GA|1319700000|MARION COUNTY|1,2012|GA|1319300000|MACON COUNTY|1,regist_actv;regist_inctv
 2012|GA|1318900000|MCDUFFIE COUNTY|1,2012|GA|1319500000|MADISON COUNTY|1,regist_actv;regist_inctv
 2012|GA|1319100000|MCINTOSH COUNTY|1,2012|GA|1319700000|MARION COUNTY|1,regist_actv;regist_inctv
+2012|MD|2400500000|BALTIMORE COUNTY|1,2012|MD|2400900000|CALVERT COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2400900000|CALVERT COUNTY|1,2012|MD|2401100000|CAROLINE COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2401100000|CAROLINE COUNTY|1,2012|MD|2401300000|CARROLL COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2401300000|CARROLL COUNTY|1,2012|MD|2401500000|CECIL COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2401500000|CECIL COUNTY|1,2012|MD|2401700000|CHARLES COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2401700000|CHARLES COUNTY|1,2012|MD|2401900000|DORCHESTER COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2401900000|DORCHESTER COUNTY|1,2012|MD|2402100000|FREDERICK COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2402100000|FREDERICK COUNTY|1,2012|MD|2402300000|GARRETT COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2402300000|GARRETT COUNTY|1,2012|MD|2402500000|HARFORD COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2402500000|HARFORD COUNTY|1,2012|MD|2402700000|HOWARD COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2402700000|HOWARD COUNTY|1,2012|MD|2402900000|KENT COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2402900000|KENT COUNTY|1,2012|MD|2403100000|MONTGOMERY COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2403100000|MONTGOMERY COUNTY|1,2012|MD|2403300000|PRINCE GEORGES COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2403300000|PRINCE GEORGES COUNTY|1,2012|MD|2403500000|QUEEN ANNES COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2403500000|QUEEN ANNES COUNTY|1,2012|MD|2403700000|ST. MARYS COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2403700000|ST. MARYS COUNTY|1,2012|MD|2403900000|SOMERSET COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2403900000|SOMERSET COUNTY|1,2012|MD|2404100000|TALBOT COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2404100000|TALBOT COUNTY|1,2012|MD|2404300000|WASHINGTON COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2404300000|WASHINGTON COUNTY|1,2012|MD|2404500000|WICOMICO COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2404500000|WICOMICO COUNTY|1,2012|MD|2404700000|WORCESTER COUNTY|1,drenovvpat_count1;scanner_count1
+2012|MD|2404700000|WORCESTER COUNTY|1,2012|MD|2451000000|BALTIMORE CITY|1,drenovvpat_count1;scanner_count1
+2012|MD|2451000000|BALTIMORE CITY|1,2012|MD|2400500000|BALTIMORE COUNTY|1,drenovvpat_count1;scanner_count1
 2012|ME|2300305385|BLAINE|1,2012|ME|NA|BENEDICTA TOWNSHIP|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
 2012|ME|2300307065|BRIDGEWATER|1,2012|ME|2300305385|BLAINE|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
 2012|ME|2300310565|CARIBOU|1,2012|ME|2300307065|BRIDGEWATER|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
@@ -987,6 +1303,23 @@ eavs_row_id,numbers_are_on,columns
 2012|NH|NA|BERLIN 04|1,2012|NH|3301978980|WASHINGTON 00|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
 2012|NH|NA|FARMINGTON 00|1,2012|NH|3301718824|DOVER 04|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
 2012|NH|NA|LOW & BURBANKS GRANT 00|1,2012|NH|3300732420|HADLEY'S PURCHASE 00|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regdup_*;regrej_*;confnotc_*;remov_*
+2012|NV|3251000000|CARSON CITY|1,2012|NV|3200100000|CHURCHILL COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3200100000|CHURCHILL COUNTY|1,2012|NV|3200300000|CLARK COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3200300000|CLARK COUNTY|1,2012|NV|3200500000|DOUGLAS COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3200500000|DOUGLAS COUNTY|1,2012|NV|3200700000|ELKO COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3200700000|ELKO COUNTY|1,2012|NV|3200900000|ESMERALDA COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3200900000|ESMERALDA COUNTY|1,2012|NV|3201100000|EUREKA COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3201100000|EUREKA COUNTY|1,2012|NV|3201300000|HUMBOLDT COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3201300000|HUMBOLDT COUNTY|1,2012|NV|3201500000|LANDER COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3201500000|LANDER COUNTY|1,2012|NV|3201700000|LINCOLN COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3201700000|LINCOLN COUNTY|1,2012|NV|3201900000|LYON COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3201900000|LYON COUNTY|1,2012|NV|3202100000|MINERAL COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3202100000|MINERAL COUNTY|1,2012|NV|3202300000|NYE COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3202300000|NYE COUNTY|1,2012|NV|3202700000|PERSHING COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3202700000|PERSHING COUNTY|1,2012|NV|3202900000|STOREY COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3202900000|STOREY COUNTY|1,2012|NV|3203100000|WASHOE COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3203100000|WASHOE COUNTY|1,2012|NV|3203300000|WHITE PINE COUNTY|1,drevvpat_count1;scanner_count1
+2012|NV|3203300000|WHITE PINE COUNTY|1,2012|NV|3251000000|CARSON CITY|1,drevvpat_count1;scanner_count1
 2012|OK|4008700000|MCCLAIN COUNTY|1,2012|OK|4009300000|MAJOR COUNTY|1,precinct_*;pollplace_*;pworker_*
 2012|OK|4008900000|MCCURTAIN COUNTY|1,2012|OK|4009500000|MARSHALL COUNTY|1,precinct_*;pollplace_*;pworker_*
 2012|OK|4009100000|MCINTOSH COUNTY|1,2012|OK|4009700000|MAYES COUNTY|1,precinct_*;pollplace_*;pworker_*
@@ -1095,6 +1428,39 @@ eavs_row_id,numbers_are_on,columns
 2016|CT|0901123400|EAST LYME TOWN|1,2016|CT|0900324800|EAST WINDSOR TOWN|1,precinct_*;pollplace_*;pworker_*
 2016|CT|0901152350|NEW LONDON TOWN|1,2016|CT|0900552630|NEW MILFORD TOWN|1,precinct_*;pollplace_*;pworker_*
 2016|CT|0901521860|EASTFORD TOWN|1,2016|CT|0900322070|EAST GRANBY TOWN|1,precinct_*;pollplace_*;pworker_*
+2016|FL|1203100000|DUVAL COUNTY|1,2016|FL|1203300000|ESCAMBIA COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1203300000|ESCAMBIA COUNTY|1,2016|FL|1203500000|FLAGLER COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1203500000|FLAGLER COUNTY|1,2016|FL|1203700000|FRANKLIN COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1203700000|FRANKLIN COUNTY|1,2016|FL|1203900000|GADSDEN COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1203900000|GADSDEN COUNTY|1,2016|FL|1204100000|GILCHRIST COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1204100000|GILCHRIST COUNTY|1,2016|FL|1204300000|GLADES COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1204300000|GLADES COUNTY|1,2016|FL|1204500000|GULF COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1204500000|GULF COUNTY|1,2016|FL|1204700000|HAMILTON COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1204700000|HAMILTON COUNTY|1,2016|FL|1204900000|HARDEE COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1204900000|HARDEE COUNTY|1,2016|FL|1205100000|HENDRY COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1205100000|HENDRY COUNTY|1,2016|FL|1205300000|HERNANDO COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1205300000|HERNANDO COUNTY|1,2016|FL|1205500000|HIGHLANDS COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1205500000|HIGHLANDS COUNTY|1,2016|FL|1205700000|HILLSBOROUGH COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1205700000|HILLSBOROUGH COUNTY|1,2016|FL|1205900000|HOLMES COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1205900000|HOLMES COUNTY|1,2016|FL|1206100000|INDIAN RIVER COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1206100000|INDIAN RIVER COUNTY|1,2016|FL|1206300000|JACKSON COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1206300000|JACKSON COUNTY|1,2016|FL|1206500000|JEFFERSON COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1206500000|JEFFERSON COUNTY|1,2016|FL|1206700000|LAFAYETTE COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1206700000|LAFAYETTE COUNTY|1,2016|FL|1206900000|LAKE COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1206900000|LAKE COUNTY|1,2016|FL|1207100000|LEE COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1207100000|LEE COUNTY|1,2016|FL|1207300000|LEON COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1207300000|LEON COUNTY|1,2016|FL|1207500000|LEVY COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1207500000|LEVY COUNTY|1,2016|FL|1207700000|LIBERTY COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1207700000|LIBERTY COUNTY|1,2016|FL|1207900000|MADISON COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1207900000|MADISON COUNTY|1,2016|FL|1208100000|MANATEE COUNTY|1,regtot_dmv;regnew_dmv
+2016|FL|1208100000|MANATEE COUNTY|1,,regtot_dmv;regnew_dmv
+2016|FL|1208300000|MARION COUNTY|1,,regtot_dmv;regnew_dmv
+,2016|FL|1203100000|DUVAL COUNTY|1,regtot_dmv;regnew_dmv
+,2016|FL|1208300000|MARION COUNTY|1,regtot_dmv;regnew_dmv
+2016|IN|1814100000|ST. JOSEPH COUNTY|1,2016|IN|1814300000|SCOTT COUNTY|1,reg_injurischng
+2016|IN|1814300000|SCOTT COUNTY|1,2016|IN|1814500000|SHELBY COUNTY|1,reg_injurischng
+2016|IN|1814500000|SHELBY COUNTY|1,2016|IN|1814700000|SPENCER COUNTY|1,reg_injurischng
+2016|IN|1814700000|SPENCER COUNTY|1,2016|IN|1814100000|ST. JOSEPH COUNTY|1,reg_injurischng
 2016|VT|5000162575|SALISBURY|1,2016|VT|5002763775|SHARON|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*
 2016|VT|5000165050|SHOREHAM|1,2016|VT|5002769550|SPRINGFIELD|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*
 2016|VT|5000362875|SANDGATE|1,2016|VT|5000564075|SHEFFIELD|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*;remov_*;uocv_*;fpca_*;trans_*;retrn_*;count_*;rej_*;fwab_*;mail_*;precinct_*;pollplace_*;pworker_*;prov_*;provrsn_*
@@ -1276,6 +1642,10 @@ eavs_row_id,numbers_are_on,columns
 2018|IN|1814300000|SCOTT COUNTY|1,2018|IN|1814500000|SHELBY COUNTY|1,remov_novote;precinct_tot;turnout_uocava;turnout_ev
 2018|IN|1814500000|SHELBY COUNTY|1,2018|IN|1814700000|SPENCER COUNTY|1,remov_novote;precinct_tot;turnout_uocava;turnout_ev
 2018|IN|1814700000|SPENCER COUNTY|1,2018|IN|1814100000|ST. JOSEPH COUNTY|1,remov_novote;precinct_tot;turnout_uocava;turnout_ev
+2018|IN|1814100000|ST. JOSEPH COUNTY|1,2018|IN|1814300000|SCOTT COUNTY|1,reg_injurischng
+2018|IN|1814300000|SCOTT COUNTY|1,2018|IN|1814500000|SHELBY COUNTY|1,reg_injurischng
+2018|IN|1814500000|SHELBY COUNTY|1,2018|IN|1814700000|SPENCER COUNTY|1,reg_injurischng
+2018|IN|1814700000|SPENCER COUNTY|1,2018|IN|1814100000|ST. JOSEPH COUNTY|1,reg_injurischng
 2018|KY|2114500000|MCCRACKEN COUNTY|1,2018|KY|2115100000|MADISON COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
 2018|KY|2114700000|MCCREARY COUNTY|1,2018|KY|2115300000|MAGOFFIN COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
 2018|KY|2114900000|MCLEAN COUNTY|1,2018|KY|2115500000|MARION COUNTY|1,confnotc_udeliv;uocv_regist_*;fpca_*;precinct_tot
@@ -1502,6 +1872,18 @@ eavs_row_id,numbers_are_on,columns
 2022|IN|1814700000|SPENCER COUNTY|1,2022|IN|1814100000|ST. JOSEPH COUNTY|1,reg_injurischng;remov_novote;mail_rej_novotersign;mail_rej_nomatchsign;mail_rej_othcounted;precinct_tot;prov_rej_notreginstate;turnout_uocava
 2022|MD|2403700000|ST. MARYS COUNTY|1,2022|MD|2403900000|SOMERSET COUNTY|1,sdr_*
 2022|MD|2403900000|SOMERSET COUNTY|1,2022|MD|2403700000|ST. MARYS COUNTY|1,sdr_*
+2022|NC|3717900000|UNION COUNTY|1,2022|NC|3717700000|TYRRELL COUNTY|1,pollplace_ev_tot
+2022|NC|3718100000|VANCE COUNTY|1,2022|NC|3717900000|UNION COUNTY|1,pollplace_ev_tot
+2022|NC|3718300000|WAKE COUNTY|1,2022|NC|3718100000|VANCE COUNTY|1,pollplace_ev_tot
+2022|NC|3718500000|WARREN COUNTY|1,2022|NC|3718300000|WAKE COUNTY|1,pollplace_ev_tot
+2022|NC|3718700000|WASHINGTON COUNTY|1,2022|NC|3718500000|WARREN COUNTY|1,pollplace_ev_tot
+2022|NC|3718900000|WATAUGA COUNTY|1,2022|NC|3718700000|WASHINGTON COUNTY|1,pollplace_ev_tot
+2022|NC|3719100000|WAYNE COUNTY|1,2022|NC|3718900000|WATAUGA COUNTY|1,pollplace_ev_tot
+2022|NC|3719300000|WILKES COUNTY|1,2022|NC|3719100000|WAYNE COUNTY|1,pollplace_ev_tot
+2022|NC|3719500000|WILSON COUNTY|1,2022|NC|3719300000|WILKES COUNTY|1,pollplace_ev_tot
+2022|NC|3719700000|YADKIN COUNTY|1,2022|NC|3719500000|WILSON COUNTY|1,pollplace_ev_tot
+2022|NC|3719900000|YANCEY COUNTY|1,2022|NC|3719700000|YADKIN COUNTY|1,pollplace_ev_tot
+2022|NC|3717700000|TYRRELL COUNTY|1,,pollplace_ev_tot
 2022|OK|4008700000|MCCLAIN COUNTY|1,2022|OK|4009300000|MAJOR COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
 2022|OK|4008900000|MCCURTAIN COUNTY|1,2022|OK|4009500000|MARSHALL COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
 2022|OK|4009100000|MCINTOSH COUNTY|1,2022|OK|4009700000|MAYES COUNTY|1,precinct_*;pollplace_*;!precinct_tot;!pollplace_ev_*
@@ -1515,12 +1897,95 @@ eavs_row_id,numbers_are_on,columns
 2022|RI|4400378440|WEST WARWICK TOWN|1,2022|RI|4400977000|WESTERLY TOWN|1,dropbox_*;precinct_tot;pollplace_*;bmd_count1;scanner_count1
 2022|TX|4813900000|ELLIS COUNTY|1,2022|TX|4814100000|EL PASO COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*
 2022|TX|4814100000|EL PASO COUNTY|1,2022|TX|4813900000|ELLIS COUNTY|1,sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;confnotc_*;confrsn_*
-2024|CT|0900387000|WINDSOR TOWN|1,2024|CT|0900387070|WINDSOR LOCKS TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*;!pollplace_*
-2024|CT|0900387070|WINDSOR LOCKS TOWN|1,2024|CT|0900387000|WINDSOR TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*;!pollplace_*
+2024|CT|0900387000|WINDSOR TOWN|1,2024|CT|0900387070|WINDSOR LOCKS TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*;!pollplace_*;!regtot_mail;!regtot_dmv
+2024|CT|0900387070|WINDSOR LOCKS TOWN|1,2024|CT|0900387000|WINDSOR TOWN|1,regist_*;sdr_*;reg_*;regtot_*;regnew_*;regupd_*;regdup_*;regrej_*;regoth_*;regsource_*;mail_*;precinct_*;pollplace_*;pworker_*;!pollplace_*;!regtot_mail;!regtot_dmv
+2024|CT|0900360120|PLAINVILLE TOWN|1,2024|CT|0900560750|PLYMOUTH TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900560750|PLYMOUTH TOWN|1,2024|CT|0901561030|POMFRET TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901561030|POMFRET TOWN|1,2024|CT|0900761800|PORTLAND TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900761800|PORTLAND TOWN|1,2024|CT|0901162150|PRESTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901162150|PRESTON TOWN|1,2024|CT|0900962290|PROSPECT TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900962290|PROSPECT TOWN|1,2024|CT|0901562710|PUTNAM TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901562710|PUTNAM TOWN|1,2024|CT|0900163480|REDDING TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900163480|REDDING TOWN|1,2024|CT|0900163970|RIDGEFIELD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900163970|RIDGEFIELD TOWN|1,2024|CT|0900365370|ROCKY HILL TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900365370|ROCKY HILL TOWN|1,2024|CT|0900565930|ROXBURY TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900565930|ROXBURY TOWN|1,2024|CT|0901166210|SALEM TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901166210|SALEM TOWN|1,2024|CT|0900566420|SALISBURY TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900566420|SALISBURY TOWN|1,2024|CT|0901567400|SCOTLAND TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901567400|SCOTLAND TOWN|1,2024|CT|0900967610|SEYMOUR TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900967610|SEYMOUR TOWN|1,2024|CT|0900567960|SHARON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900567960|SHARON TOWN|1,2024|CT|0900168170|SHELTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900168170|SHELTON TOWN|1,2024|CT|0900168310|SHERMAN TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900168310|SHERMAN TOWN|1,2024|CT|0900368940|SIMSBURY TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900368940|SIMSBURY TOWN|1,2024|CT|0901369220|SOMERS TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901369220|SOMERS TOWN|1,2024|CT|0900969640|SOUTHBURY TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900969640|SOUTHBURY TOWN|1,2024|CT|0900370550|SOUTHINGTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900370550|SOUTHINGTON TOWN|1,2024|CT|0900371390|SOUTH WINDSOR TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900371390|SOUTH WINDSOR TOWN|1,2024|CT|0901171670|SPRAGUE TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901171670|SPRAGUE TOWN|1,2024|CT|0901372090|STAFFORD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901372090|STAFFORD TOWN|1,2024|CT|0900173070|STAMFORD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900173070|STAMFORD TOWN|1,2024|CT|0901573420|STERLING TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901573420|STERLING TOWN|1,2024|CT|0901173770|STONINGTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901173770|STONINGTON TOWN|1,2024|CT|0900174190|STRATFORD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900174190|STRATFORD TOWN|1,2024|CT|0900374540|SUFFIELD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900374540|SUFFIELD TOWN|1,2024|CT|0900575730|THOMASTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900575730|THOMASTON TOWN|1,2024|CT|0901575870|THOMPSON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901575870|THOMPSON TOWN|1,2024|CT|0901376290|TOLLAND TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901376290|TOLLAND TOWN|1,2024|CT|0900576570|TORRINGTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900576570|TORRINGTON TOWN|1,2024|CT|0900177200|TRUMBULL TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900177200|TRUMBULL TOWN|1,2024|CT|0901377830|UNION TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901377830|UNION TOWN|1,2024|CT|0901378250|VERNON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901378250|VERNON TOWN|1,2024|CT|0901178600|VOLUNTOWN TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901178600|VOLUNTOWN TOWN|1,2024|CT|0900978740|WALLINGFORD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900978740|WALLINGFORD TOWN|1,2024|CT|0900579510|WARREN TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900579510|WARREN TOWN|1,2024|CT|0900579720|WASHINGTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900579720|WASHINGTON TOWN|1,2024|CT|0900980070|WATERBURY TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900980070|WATERBURY TOWN|1,2024|CT|0901180280|WATERFORD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901180280|WATERFORD TOWN|1,2024|CT|0900580490|WATERTOWN TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900580490|WATERTOWN TOWN|1,2024|CT|0900781680|WESTBROOK TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900781680|WESTBROOK TOWN|1,2024|CT|0900382590|WEST HARTFORD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900382590|WEST HARTFORD TOWN|1,2024|CT|0900982870|WEST HAVEN TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900982870|WEST HAVEN TOWN|1,2024|CT|0900183430|WESTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900183430|WESTON TOWN|1,2024|CT|0900183500|WESTPORT TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900183500|WESTPORT TOWN|1,2024|CT|0900384900|WETHERSFIELD TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900384900|WETHERSFIELD TOWN|1,2024|CT|0901385950|WILLINGTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901385950|WILLINGTON TOWN|1,2024|CT|0900186370|WILTON TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900186370|WILTON TOWN|1,2024|CT|0900586440|WINCHESTER TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900586440|WINCHESTER TOWN|1,2024|CT|0901586790|WINDHAM TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901586790|WINDHAM TOWN|1,2024|CT|0900387000|WINDSOR TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900387070|WINDSOR LOCKS TOWN|1,2024|CT|0900987560|WOLCOTT TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900387000|WINDSOR TOWN|1,2024|CT|0900387070|WINDSOR LOCKS TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900987560|WOLCOTT TOWN|1,2024|CT|0900987700|WOODBRIDGE TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900987700|WOODBRIDGE TOWN|1,2024|CT|0900587910|WOODBURY TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0900587910|WOODBURY TOWN|1,2024|CT|0901588190|WOODSTOCK TOWN|1,regtot_mail;regtot_dmv
+2024|CT|0901588190|WOODSTOCK TOWN|1,,regtot_mail;regtot_dmv
+,2024|CT|0900360120|PLAINVILLE TOWN|1,regtot_mail;regtot_dmv
 2024|IN|1814100000|ST. JOSEPH COUNTY|1,2024|IN|1814300000|SCOTT COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
 2024|IN|1814300000|SCOTT COUNTY|1,2024|IN|1814500000|SHELBY COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
 2024|IN|1814500000|SHELBY COUNTY|1,2024|IN|1814700000|SPENCER COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
 2024|IN|1814700000|SPENCER COUNTY|1,2024|IN|1814100000|ST. JOSEPH COUNTY|1,regtot_online;regtot_dmv;regtot_nonnvra;regtot_oth2;regtot_oth3;regnew_online;regnew_nvra;regnew_nonnvra;regnew_oth2;regdup_online;regdup_nvra;regdup_nonnvra;regdup_oth2;regupd_online;regupd_nvra;regupd_nonnvra;regupd_oth2;regupd_oth3;regrej_online;regrej_nvra;regrej_nonnvra;regrej_oth2;remov_death;remov_convic;mail_spoil;mail_cure_tot;mail_rej_tot;mail_rej_late
+2024|IN|1815100000|STEUBEN COUNTY|1,2024|IN|1814300000|SCOTT COUNTY|1,precinct_tot
+2024|IN|1815300000|SULLIVAN COUNTY|1,2024|IN|1814500000|SHELBY COUNTY|1,precinct_tot
+2024|IN|1815500000|SWITZERLAND COUNTY|1,2024|IN|1814700000|SPENCER COUNTY|1,precinct_tot
+2024|IN|1815700000|TIPPECANOE COUNTY|1,2024|IN|1814100000|ST. JOSEPH COUNTY|1,precinct_tot
+2024|IN|1815900000|TIPTON COUNTY|1,2024|IN|1814900000|STARKE COUNTY|1,precinct_tot
+2024|IN|1816100000|UNION COUNTY|1,2024|IN|1815100000|STEUBEN COUNTY|1,precinct_tot
+2024|IN|1816300000|VANDERBURGH COUNTY|1,2024|IN|1815300000|SULLIVAN COUNTY|1,precinct_tot
+2024|IN|1816500000|VERMILLION COUNTY|1,2024|IN|1815500000|SWITZERLAND COUNTY|1,precinct_tot
+2024|IN|1816700000|VIGO COUNTY|1,2024|IN|1815700000|TIPPECANOE COUNTY|1,precinct_tot
+2024|IN|1816900000|WABASH COUNTY|1,2024|IN|1815900000|TIPTON COUNTY|1,precinct_tot
+2024|IN|1817100000|WARREN COUNTY|1,2024|IN|1816100000|UNION COUNTY|1,precinct_tot
+2024|IN|1817300000|WARRICK COUNTY|1,2024|IN|1816300000|VANDERBURGH COUNTY|1,precinct_tot
+2024|IN|1814300000|SCOTT COUNTY|1,,precinct_tot
+2024|IN|1814500000|SHELBY COUNTY|1,,precinct_tot
+2024|IN|1814700000|SPENCER COUNTY|1,,precinct_tot
+2024|IN|1814100000|ST. JOSEPH COUNTY|1,,precinct_tot
+2024|IN|1814900000|STARKE COUNTY|1,,precinct_tot
+2024|IN|1817500000|WASHINGTON COUNTY|1,2024|IN|1816500000|VERMILLION COUNTY|1,precinct_tot
+2024|IN|1817700000|WAYNE COUNTY|1,2024|IN|1816700000|VIGO COUNTY|1,precinct_tot
+2024|IN|1817900000|WELLS COUNTY|1,2024|IN|1816900000|WABASH COUNTY|1,precinct_tot
+2024|IN|1818100000|WHITE COUNTY|1,2024|IN|1817100000|WARREN COUNTY|1,precinct_tot
+2024|IN|1818300000|WHITLEY COUNTY|1,2024|IN|1817300000|WARRICK COUNTY|1,precinct_tot
 2024|SC|4506500000|MCCORMICK COUNTY|1,2024|SC|4506900000|MARLBORO COUNTY|1,remov_*
 2024|SC|4506700000|MARION COUNTY|1,2024|SC|4506500000|MCCORMICK COUNTY|1,remov_*
 2024|SC|4506900000|MARLBORO COUNTY|1,2024|SC|4506700000|MARION COUNTY|1,remov_*

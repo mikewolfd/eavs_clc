@@ -110,11 +110,11 @@ def add_up_again(
     for pattern in line.parts.split(";"):
         wanted = pattern.removeprefix("-")
         for column in fnmatch.filter(before.columns, wanted):
-            if column != line.total and pd.api.types.is_numeric_dtype(before[column]):
+            if column != line.total:
                 parts[column] = -1 if pattern.startswith("-") else 1
 
     def number(df: pd.DataFrame, column: str) -> np.ndarray:
-        found = df[column].to_numpy(dtype=float, na_value=np.nan)
+        found = pd.to_numeric(df[column], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
         return np.where(found < 0, np.nan, found)  # A negative number is a code for no answer.
 
     def added(df: pd.DataFrame) -> np.ndarray:
